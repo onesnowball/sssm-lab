@@ -1,0 +1,13 @@
+Photoreal assets: CC0 from ambientCG and Poly Haven (no attribution required; listed for the record).
+- hdri-university-workshop-1k.hdr: "University Workshop" HDRI by Savva Zakharov, Poly Haven (polyhaven.com/a/university_workshop), CC0.
+- concrete030-printed-{albedo,normal,orm}-1k.webp: ambientCG "Concrete030" (ambientcg.com/a/Concrete030), CC0; converted to WebP, AO and roughness packed into one ORM map.
+Procedural (made for this site by tools/gen-pr-textures.py, no third-party source): concrete-mortar-*, steel-brushed-*, steel-plate-worn-*, micro-noise-normal-256.webp; workshop-env.js (procedural lighting environment).
+- concrete-boardformed-{albedo-1k,normal-1k,orm-512}.webp: ambientCG "Concrete044A" (ambientcg.com/a/Concrete044A), CC0; resized, albedo lightened and desaturated, AO (R) and roughness (G) packed into one ORM map.
+- gravel-site-{albedo,normal,orm}-512.webp: ambientCG "Ground079S" (ambientcg.com/a/Ground079S), CC0; resized, albedo desaturated and darkened, roughness raised, AO (R) and roughness (G) packed.
+- hdri-golden-quarry-nosun-256.hdr: "Quarry 01" HDRI by Sergej Majboroda, Poly Haven (polyhaven.com/a/quarry_01), CC0; 1k downsampled to 256 x 128 with the sun disc clamped out (the figure adds its own shadow-casting sun).
+- studio-small-09-512.hdr: Poly Haven "Studio Small 09" HDRI (polyhaven.com/a/studio_small_09), CC0; box-filtered to 512x256.
+- docklands_02_512.hdr: Poly Haven "Docklands 02" HDRI (polyhaven.com/a/docklands_02), CC0; downsampled, sun clamped.
+- asphalt025c_512.webp, grass004_512.webp, concrete034_512.webp: ambientCG "Asphalt025C", "Grass004", "Concrete034", CC0; resized, WebP.
+- granite-grey-albedo-512.webp, granite-beige-albedo-512.webp: ambientCG "Granite003A", "Granite001A", CC0; resized, WebP.
+- copper-oxidized-albedo-512.webp: ambientCG "Metal058B", CC0; verdigris toned down, WebP.
+- ../fx/wave/: ambientCG "Gravel043" and "Granite002A/003A/004A/005B", CC0 (see assets/fx/wave/SOURCES.txt).

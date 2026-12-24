@@ -55,4 +55,5 @@ Repository Settings → Collaborators → Add people: each student can then edit
 - Facts were checked against the lab site, Google Scholar, Crossref and UNIST news in December 2026. Citation counts drift: refresh them now and then.
 - Photos come from the lab's own site, used with the students' approval. The portraits of Jun Kim and Chanyoung Kim were sharpened with ChatGPT image restoration (originals are in the first commit).
 - `tools/moon/` holds the scripts that built the Moon textures; the site doesn't load them.
+- Photoreal figures (print, heal, fragility, wave: the `*3d-pr.js` files, loaded by index.html in place of the earlier `*3d.js` versions) use CC0 textures and HDRIs from ambientCG and Poly Haven, listed in `assets/pr/CREDITS.txt`, plus procedural maps from `tools/gen-pr-textures.py`.
 - Credits: Moon imagery from NASA's Scientific Visualization Studio, [CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) (LRO LROC color map, LOLA elevation; public domain). The relief maps in `assets/fx/moon/` were derived from the LOLA elevation data.

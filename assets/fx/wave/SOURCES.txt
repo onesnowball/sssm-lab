@@ -1,0 +1,4 @@
+Textures for assets/fx/wave3d-pr.js (photoreal prototype). All CC0 (public domain).
+mortar-gravel043-1k.webp          ambientCG Gravel043 (Color, 1K), re-encoded WebP
+aggregate-granite-atlas-512.webp  ambientCG Granite002A, Granite004A, Granite003A, Granite005B (Color), 2x2 atlas
+../../pr/studio-small-09-512.hdr  Poly Haven "Studio Small 09" HDRI (1K), box-filtered to 512x256 RGBE
