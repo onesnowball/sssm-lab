@@ -1,6 +1,7 @@
-/* Shake table: interactive figure for the SSSM Lab site.
-   A uniaxial shake table carries a prestressed concrete containment model and a slender
-   three-storey RC frame. Both are lightly damped structures driven by the table's acceleration.
+/* Seismic response: interactive figure for the SSSM Lab site (2D canvas version).
+   A numerical model: a foundation block carrying a prestressed concrete containment and a slender
+   three-storey RC frame, both lightly damped, moved by a synthetic ground motion. Illustrative only.
+   The 3D version (shake3d.js) replaces this when WebGL2 is available and falls back to it.
    Mounts on every [data-fx="shake"]. Canvas 2D, no dependencies. */
 (() => {
   'use strict';
@@ -22,7 +23,7 @@
   const CB = KS * 2 * 0.028 / W1;         // stiffness-proportional damping
   // Containment: stiff single-degree-of-freedom shell, T = 0.16 s, 5 %.
   const WC = TAU / 0.16, ZC = 0.05;
-  // Table: stiff servo while a record plays, soft centring spring otherwise, hand spring while dragged.
+  // Base: stiff filter while a record plays, soft centring spring otherwise, hand spring while dragged.
   const WS_HI = TAU * 12, ZS_HI = 0.72, WS_LO = TAU * 1.5, ZS_LO = 0.32;
   const WH = TAU * 4.2, ZH = 0.85;
   const HAND_A = 1 - Math.exp(-H_SUB / 0.035), HAND_LIM = 24, HAND_GAIN = 0.8;
@@ -31,6 +32,7 @@
   const FRAME_HREF = 180, DRIFT_EXAG = 6.5;   // readout drift = drawn drift / exaggeration
   const ACC_FS = 1050, DRIFT_FS = 30;
   const FONT = '600 12px Archivo, "Helvetica Neue", Arial, sans-serif';
+  const RIG = false;   // test-rig props (actuator, pedestal, beacon, hoses, safety line): off, the figure is a simulation
 
   const reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
   let uid = 0;
@@ -78,7 +80,7 @@
   const satRoof = (u) => U_SAT * Math.tanh(u / U_SAT);
 
   /* ── synthetic ground motion ───────────────────────── */
-  // Table displacement record: band-limited sum of sinusoids (Kanai-Tajimi shaped, high-passed),
+  // Base displacement record: band-limited sum of sinusoids (Kanai-Tajimi shaped, high-passed),
   // each with its own smooth envelope. Low frequencies arrive later and linger, like surface waves.
   function smoother(x) { return x <= 0 ? 0 : x >= 1 ? 1 : x * x * x * (x * (6 * x - 15) + 10); }
   function env(t, tr, ts, td) {
@@ -187,13 +189,13 @@
 
     const hint = document.createElement('div');
     hint.className = 'fx-hint';
-    hint.textContent = 'Press shake, or drag the table';
+    hint.textContent = 'Press shake, or drag the ground';
     const ui = document.createElement('div');
     ui.className = 'fx-ui';
     const btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'fx-btn'; btn.id = 'fx-shake-btn-' + id;
     btn.textContent = 'Shake';
-    btn.setAttribute('aria-label', 'Play a synthetic earthquake on the shake table');
+    btn.setAttribute('aria-label', 'Run a synthetic ground motion');
     const ro = document.createElement('span');
     ro.className = 'fx-readout'; ro.id = 'fx-shake-drift-' + id;
     ro.style.marginLeft = 'auto';
@@ -326,7 +328,7 @@
       c = labelCv.getContext('2d');
       c.font = FONT;
       const wide = W >= 460;
-      const t1 = wide ? 'Table accel' : 'Accel', t2 = wide ? 'Roof drift' : 'Drift';
+      const t1 = wide ? 'Ground accel' : 'Accel', t2 = wide ? 'Roof drift' : 'Drift';
       const w1 = c.measureText(t1).width, w2 = c.measureText(t2).width;
       const lw = 8 + 10 + 5 + w1 + 12 + 10 + 5 + w2 + 8;
       c = sizeCanvas(labelCv, lw, 20, dpr);
@@ -425,7 +427,7 @@
       c.fillStyle = gr; c.fillRect(-W * 0.55, -W * 0.55, W * 1.1, W * 1.1);
       c.restore();
       // painted safety line around the rig
-      {
+      if (RIG) {
         const s0 = -14 * k, s1 = g.Df + 24 * k, xa = g.pedL - 10 * k, xb = g.foundR + 18 * k;
         c.save();
         c.setLineDash([Math.max(3, 9 * k), Math.max(2, 6 * k)]);
@@ -438,9 +440,10 @@
       }
       // soft contact shadows on the floor
       c.drawImage(shadowCv, g.foundL - 40 * k, g.floorY - DVY * g.Df - 22 * k, g.foundR - g.foundL + 90 * k, DVY * g.Df + 44 * k);
-      c.drawImage(shadowCv, g.pedL - 24 * k, g.floorY - DVY * g.D - 18 * k, g.pedR - g.pedL + 70 * k, DVY * g.D + 36 * k);
+      if (RIG) c.drawImage(shadowCv, g.pedL - 24 * k, g.floorY - DVY * g.D - 18 * k, g.pedR - g.pedL + 70 * k, DVY * g.D + 36 * k);
 
       // hydraulic hoses (behind the actuator)
+      if (RIG) {
       const vx = g.ledX, vy = g.yAct - g.rA - 3 * k, fy = g.floorY - DVY * (g.D * 0.75);
       c.lineCap = 'round';
       for (let i = 0; i < 2; i++) {
@@ -451,8 +454,9 @@
         c.strokeStyle = css(mul(P.bg, 0.55)); c.lineWidth = Math.max(1.6, 3.2 * k); c.stroke();
         c.strokeStyle = css(P.muted, 0.28); c.lineWidth = Math.max(0.6, 1 * k); c.stroke();
       }
+      }
 
-      // foundation (reaction mass) under the table
+      // foundation under the moving base
       gr = c.createLinearGradient(0, g.fTop, 0, g.floorY);
       gr.addColorStop(0, css(conc(0.26))); gr.addColorStop(1, css(conc(0.09)));
       const gTop = c.createLinearGradient(g.foundL, 0, g.foundR + DVX * g.Df, 0);
@@ -476,6 +480,7 @@
       }
 
       // reaction pedestal
+      if (RIG) {
       gr = c.createLinearGradient(0, g.pedTop, 0, g.floorY);
       gr.addColorStop(0, css(conc(0.3))); gr.addColorStop(1, css(conc(0.1)));
       const pTop = css(conc(0.5));
@@ -526,6 +531,7 @@
       // servo-valve block
       c.fillStyle = css(steel(0.4)); c.fillRect(g.ledX - 7 * k, ym - g.rA - 5 * k, 14 * k, 5 * k);
       c.fillStyle = css(P.ink, 0.25); c.fillRect(g.ledX - 7 * k, ym - g.rA - 5 * k, 14 * k, Math.max(0.6, 0.7 * k));
+      }
 
       // seismogram panel
       rrect(c, g.sx0 + 0.5, g.sy0 + 0.5, g.sx1 - g.sx0 - 1, g.sh - 1, 10);
@@ -825,7 +831,7 @@
         btnState = st;
         btn.textContent = st === 'stop' ? 'Stop' : 'Shake';
         btn.className = st === 'stop' ? 'fx-btn ghost' : 'fx-btn';
-        btn.setAttribute('aria-label', st === 'stop' ? 'Stop the earthquake' : 'Play a synthetic earthquake on the shake table');
+        btn.setAttribute('aria-label', st === 'stop' ? 'Stop the ground motion' : 'Run a synthetic ground motion');
       }
     }
 
@@ -1013,7 +1019,7 @@
       const tx = softLim(S.xg, TX_LIM) * k;
 
       // warning beacon: a sweeping wash on the wall, and the lit dome
-      if (beacon > 0.005) {
+      if (RIG && beacon > 0.005) {
         const face = rm ? 0.7 : 0.5 + 0.5 * Math.cos(beaconPh);
         const sx = g.bcX + (rm ? 0 : Math.sin(beaconPh)) * 130 * k;
         c.globalCompositeOperation = 'lighter';
@@ -1029,7 +1035,8 @@
         c.globalAlpha = 1;
       }
 
-      // actuator rod (the deck hides its far end)
+      // actuator rod (the deck hides its far end) and its glow
+      if (RIG) {
       const rx1 = g.rodEnd + tx;
       if (rx1 > g.xb1) {
         c.fillStyle = g.rodGrad; c.fillRect(g.xb1, g.yAct - g.rR, rx1 - g.xb1, 2 * g.rR);
@@ -1048,6 +1055,7 @@
       c.fillStyle = g.cAccSoft;
       c.fillRect(g.bandX - Math.max(1, 1.5 * k), g.yAct - g.rA, Math.max(2, 3 * k), 2 * g.rA);
       c.globalAlpha = 1;
+      }
 
       // deck, carrying shadows and the frame's footing
       c.drawImage(deckCv, g.dkX + tx, g.dkY, g.dkW, g.dkH);
@@ -1156,5 +1164,23 @@
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (W) { buildSprites(); buildDeck(); if (!raf) render(); } });
   }
 
-  nodes.forEach(mount);
+  // With WebGL2 the three.js version (assets/fx/shake3d.js) takes over and calls FX2D.shake(el)
+  // if three.js or a WebGL context fails. If shake3d.js never claims a node at all (failed to
+  // load), mount the 2D figure after the page has loaded so the card is never blank.
+  function mountOnce(el) {
+    if (el.dataset.fxMounted) return;
+    el.dataset.fxMounted = '2d';
+    mount(el);
+  }
+  window.FX2D = window.FX2D || {};
+  window.FX2D.shake = mountOnce;
+  if (document.documentElement.classList.contains('webgl')) {
+    const rescue = (stuck) => nodes.forEach((el) => {
+      if (!el.dataset.fxMounted && (!el.dataset.fx3d || (stuck && el.dataset.fx3d === 'loading'))) mountOnce(el);
+    });
+    const arm = () => { setTimeout(() => rescue(false), 1500); setTimeout(() => rescue(true), 12000); };
+    if (document.readyState === 'complete') arm(); else window.addEventListener('load', arm, { once: true });
+  } else {
+    nodes.forEach(mountOnce);
+  }
 })();

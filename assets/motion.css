@@ -1,0 +1,28 @@
+/* SSSM Lab — support styles for the scroll choreography in assets/motion.js.
+   Every rule that changes how the page looks is gated by html.mo, which motion.js adds only
+   once GSAP has loaded and the visitor has not asked for reduced motion. Without it the page
+   renders exactly as style.css describes. */
+
+/* GSAP takes over the hero intro from the CSS keyframes. */
+.mo .hero h1 span > span,
+.mo .hero .lead,
+.mo .hero .cta,
+.mo .hero .figures { animation: none; }
+
+/* SplitText line masks: a little room below each line so descenders are not clipped
+   while a line rises into place. Only exists while a heading is split. */
+.mo-line-mask { padding-bottom: .14em; margin-bottom: -.14em; }
+
+/* Research figures: a translucent accent sweep with a bright leading edge wipes off to reveal the live figure.
+   The class is added by JS right before the wipe and removed when it finishes. */
+.mo .fx.mo-cover::after {
+  content: ''; position: absolute; inset: -1px; z-index: 20; pointer-events: none;
+  background: linear-gradient(90deg, var(--c, var(--fx-accent)) 0, color-mix(in srgb, var(--c, var(--fx-accent)) 42%, transparent) 14%, color-mix(in srgb, var(--c, var(--fx-accent)) 10%, transparent) 100%);
+  transform: scaleX(var(--mo-cover, 0)); transform-origin: 100% 50%;
+}
+
+/* Professor timeline: the vertical rule draws down as the list scrolls in. */
+.mo .steps::before { transform-origin: 50% 0; transform: scaleY(var(--mo-draw, 1)); }
+
+/* News items slide in from the right; keep that from widening the page. */
+.mo .news { overflow-x: clip; }

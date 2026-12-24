@@ -191,18 +191,6 @@ canvas.snow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-e
 @keyframes blink { 0%, 60% { opacity: 1; } 61%, 100% { opacity: .15; } }
 @keyframes twinkle { from { opacity: .25; } to { opacity: 1; } }
 @keyframes cue { 0% { transform: translateY(0); opacity: 0; } 30% { opacity: 1; } 80% { transform: translateY(14px); opacity: 0; } 100% { opacity: 0; } }
-@keyframes marquee { to { transform: translateX(-50%); } }
-
-/* ── Ribbon ─────────────────────────────────────────── */
-.ribbon { background: var(--red); color: #fff; overflow: hidden; padding: 20px 0; }
-.ribbon .track { display: flex; width: max-content; animation: marquee 48s linear infinite; }
-.ribbon:hover .track { animation-play-state: paused; }
-.ribbon ul { display: flex; align-items: center; gap: 0; list-style: none; margin: 0; padding: 0; }
-.ribbon li {
-  display: flex; align-items: center; gap: 30px; padding-right: 30px; white-space: nowrap;
-  font: 600 clamp(22px, 2.4vw, 32px)/1 var(--display); font-stretch: 115%; letter-spacing: -0.015em;
-}
-.ribbon li::after { content: ''; width: 22px; height: 12px; border-radius: 6px; background: rgba(255, 255, 255, .55); box-shadow: 0 -15px 0 -1px rgba(255, 255, 255, .35); }
 
 /* ── Research ───────────────────────────────────────── */
 .research { background: #0b1a29; color: var(--on-night); overflow: hidden; }
@@ -272,6 +260,39 @@ canvas.snow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-e
 .fx-range::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: 50%; background: var(--fx-accent); }
 .fx-readout { font: 650 13px/1 var(--display); font-variant-numeric: tabular-nums; color: var(--fx-ink); background: rgba(10, 22, 34, .66); padding: 8px 10px; border-radius: 8px; white-space: nowrap; }
 .fx-label { font: 500 12.5px/1 var(--display); color: var(--fx-muted); white-space: nowrap; }
+
+/* ── Lab photos ───────────────────────────────────────── */
+.band.lab { background: var(--mist); }
+.mosaic { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: clamp(150px, 17vw, 250px); gap: clamp(10px, 1.2vw, 16px); }
+.mosaic figure { position: relative; margin: 0; border-radius: 18px; overflow: hidden; background: #d9e0e6; }
+.mosaic .m-box { grid-column: span 8; grid-row: span 2; }
+.mosaic .m-cyl { grid-column: span 4; grid-row: span 2; }
+.mosaic .m-poly { grid-column: span 6; }
+.mosaic .m-nest, .mosaic .m-oval { grid-column: span 3; }
+.mosaic .zoom { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.mosaic .zoom:focus-visible { outline: 3px solid var(--red); outline-offset: -3px; border-radius: 18px; }
+.mosaic img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 1.1s var(--ease); }
+.mosaic figure:hover img { transform: scale(1.05); }
+.mosaic figcaption {
+  position: absolute; left: 12px; bottom: 12px; pointer-events: none;
+  font: 600 13px/1 var(--display); color: #0a1622; background: rgba(255, 255, 255, .92); padding: 8px 11px; border-radius: 999px;
+}
+.lightbox { padding: 0; border: 0; background: transparent; overflow: visible; max-width: none; max-height: none; }
+.lightbox::backdrop { background: rgba(6, 12, 20, .9); }
+.lightbox img { display: block; max-width: min(92vw, 1500px); max-height: 82vh; width: auto; height: auto; border-radius: 14px; }
+.lightbox p { margin: 12px 4px 0; font: 600 15px/1.3 var(--display); color: #dfe7ee; }
+.lightbox .x { position: absolute; top: 10px; right: 10px; width: 44px; height: 44px; border-radius: 50%; border: 0; background: rgba(10, 22, 34, .75); color: #fff; font: 400 26px/1 var(--display); cursor: pointer; }
+.lightbox .x:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+.news-list .pic { margin: 18px 0 0; max-width: 520px; aspect-ratio: 16 / 10; border-radius: 14px; overflow: hidden; background: #1b3146; }
+.news-list .pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.join .crew { margin: 30px 0 0; max-width: 440px; padding: 8px; background: #fff; border-radius: 16px; transform: rotate(-2deg); box-shadow: 0 30px 60px -30px rgba(0, 0, 0, .55); }
+.join .crew img { display: block; width: 100%; height: auto; border-radius: 10px; }
+@media (max-width: 760px) {
+  .mosaic { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 44vw; }
+  .mosaic .m-box, .mosaic .m-poly { grid-column: span 2; grid-row: span 1; }
+  .mosaic .m-cyl { grid-column: span 1; grid-row: span 2; }
+  .mosaic .m-nest, .mosaic .m-oval { grid-column: span 1; }
+}
 
 /* ── Professor ──────────────────────────────────────── */
 .pi { overflow: hidden; isolation: isolate; color: #fff; background: linear-gradient(160deg, #1b34a6 0%, #2447d4 55%, #2c56e6 100%); }

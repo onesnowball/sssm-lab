@@ -67,6 +67,7 @@
     };
     const kick = () => { if (!raf) raf = requestAnimationFrame(step); };
     hero.addEventListener('pointermove', (e) => {
+      if (hero.classList.contains('is-3d')) return; // the three.js scene (hero3d.js) has taken over
       const b = hero.getBoundingClientRect();
       tx = -((e.clientX - b.left) / b.width - 0.5) * 2;
       ty = -((e.clientY - b.top) / b.height - 0.5) * 2;
@@ -121,12 +122,14 @@
     .map(([k, v, n]) => `<button class="chip" type="button" data-tag="${k}" aria-pressed="${k === 'all'}">${esc(v)} <small>${n}</small></button>`)
     .join('');
 
+  // Tell assets/motion.js the list was replaced, so new rows get their reveal.
+  const rendered = () => list.dispatchEvent(new CustomEvent('pubs:rendered', { bubbles: true }));
   const render = () => {
     const q = state.q.trim().toLowerCase();
     const rows = PUBS.filter((p) => (state.tag === 'all' || p.tags.includes(state.tag))
       && (!q || `${p.t} ${p.a} ${p.j} ${p.y}`.toLowerCase().includes(q)));
     status.textContent = `${rows.length} paper${rows.length === 1 ? '' : 's'} shown`;
-    if (!rows.length) { list.innerHTML = '<p class="empty">No papers match that. Try another word or theme.</p>'; return; }
+    if (!rows.length) { list.innerHTML = '<p class="empty">No papers match that. Try another word or theme.</p>'; return rendered(); }
     const years = [...new Set(rows.map((p) => p.y))];
     list.innerHTML = years.map((y) => `<div class="year-group"><h3>${y}</h3><div>${rows.filter((p) => p.y === y).map((p) => `
       <article class="pub">
@@ -134,6 +137,7 @@
         <p class="au">${bold(p.a)}</p>
         <p class="jr"><em>${esc(p.j)}</em>${p.v ? ', ' + esc(p.v) : ''}</p>
       </article>`).join('')}</div></div>`).join('');
+    rendered();
   };
 
   const setTag = (tag) => {
@@ -159,9 +163,24 @@
   /* ── Small things ───────────────────────────────────── */
   $$('a[target="_blank"]').forEach((a) => { if (!a.querySelector('.sr-only')) a.insertAdjacentHTML('beforeend', NEWTAB); });
 
-  // The ribbon only moves while it is on screen.
-  const track = $('.ribbon .track');
-  if (track) new IntersectionObserver(([e]) => { track.style.animationPlayState = e.isIntersecting ? '' : 'paused'; }).observe(track);
+  // Lab photos open larger in a dialog (Escape, the × button or a click outside closes it).
+  const zooms = $$('.mosaic .zoom');
+  if (zooms.length && typeof HTMLDialogElement === 'function') {
+    const box = document.createElement('dialog');
+    box.className = 'lightbox';
+    box.setAttribute('aria-label', 'Photo');
+    box.innerHTML = '<img alt=""><p></p><button class="x" type="button" aria-label="Close photo">×</button>';
+    document.body.append(box);
+    const big = $('img', box), cap = $('p', box);
+    $('.x', box).addEventListener('click', () => box.close());
+    box.addEventListener('click', (e) => { if (e.target === box) box.close(); });
+    zooms.forEach((b) => b.addEventListener('click', () => {
+      const img = $('img', b);
+      big.src = img.currentSrc || img.src; big.alt = img.alt;
+      cap.textContent = b.closest('figure').querySelector('figcaption')?.textContent || '';
+      box.showModal();
+    }));
+  }
 
   const yr = $('#yr');
   if (yr) yr.textContent = String(new Date().getFullYear());

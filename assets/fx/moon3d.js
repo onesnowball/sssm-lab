@@ -1,0 +1,950 @@
+/* Moon (WebGL) — a photo-real globe from NASA's CGI Moon Kit: LRO camera colour plus
+   relief from the LOLA laser-altimeter elevation model (normal maps derived offline),
+   with a hard sun terminator, faint earthshine, stars and a slow spin. An illustrative
+   beehive dome prints itself ring by ring near the lunar south pole.
+   Mounts on every [data-fx="moon"] when <html> has the `webgl` class; if three.js, the
+   WebGL context or the textures fail, it hands the figure to the 2D canvas version
+   (assets/fx/moon.js exposes it as FX2D.moon). Textures: assets/fx/moon/ (NASA SVS). */
+
+const root = document.documentElement;
+const TEX = new URL('./moon/', import.meta.url).href;
+const REDUCED = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const smooth = (a, b, x) => { let t = (x - a) / (b - a); t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); };
+const ease = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+
+/* ── Scene constants ─────────────────────────────────────────────── */
+const PITCH0 = -0.88, PITCH_MIN = -1.35, PITCH_MAX = 0.5; // pole tilt; negative tips the south pole toward us
+const YAW0 = 0.35;
+const OMEGA0 = 0.07;                  // idle spin, rad/s (west → east)
+const FOV0 = 30, FOV1 = 38;
+const NL = 14;                        // printed rings
+const DOME_R = 0.06, DOME_H = 0.07, LAYER = DOME_H / NL;
+const RATE = 1.2;                     // rings per second
+const HOLD = 7;                       // seconds the finished dome stays before it prints again
+const LEG_R = DOME_R * 1.6, APEX = DOME_H * 1.75;
+
+let threeP = null;
+const loadThree = () => threeP || (threeP = import('three'));
+
+function fallback(el, why) {
+  if (el.__moon3dDispose) { try { el.__moon3dDispose(); } catch (_) { /* ignore */ } el.__moon3dDispose = null; }
+  if (why) console.warn('[moon3d] using the 2D Moon:', (why && why.message) || why);
+  const f = window.FX2D && window.FX2D.moon;
+  if (typeof f === 'function') f(el);
+}
+
+/* ── Shaders ─────────────────────────────────────────────────────── */
+const MOON_VS = /* glsl */`
+varying vec3 vBody;
+varying vec3 vWPos;
+void main() {
+  vBody = position;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+
+const MOON_FS = /* glsl */`
+uniform sampler2D uColor;
+uniform sampler2D uNormal;
+uniform sampler2D uCapC;
+uniform sampler2D uCapN;
+uniform mat3 uRot;
+uniform vec3 uSun;
+uniform vec3 uEarth;
+uniform vec3 uSunCol;
+uniform vec3 uEarthCol;
+uniform vec3 uRimCol;
+uniform float uNScale;
+uniform float uFade;
+uniform float uDetail;
+varying vec3 vBody;
+varying vec3 vWPos;
+
+#define PI 3.141592653589793
+#define CAP_S 0.25881904510252074
+
+vec3 hash33(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.xxy + p.yxx) * p.zyx);
+}
+// procedural small craters for the close-up: (height, d height / d p)
+vec4 craters(vec3 p) {
+  vec3 ip = floor(p), fp = fract(p);
+  float h = 0.0;
+  vec3 g = vec3(0.0);
+  for (int k = -1; k <= 1; k++)
+  for (int j = -1; j <= 1; j++)
+  for (int i = -1; i <= 1; i++) {
+    vec3 o = vec3(float(i), float(j), float(k));
+    vec3 r = hash33(ip + o);
+    if (r.z > 0.5) continue;
+    vec3 c = o + 0.2 + 0.6 * hash33(ip + o + 19.19);
+    float rad = 0.16 + 0.34 * r.x * r.x;
+    vec3 dv = fp - c;
+    float dl = length(dv);
+    float d = dl / rad;
+    if (d > 1.9) continue;
+    float bowl = d < 1.0 ? d * d - 1.0 : 0.0;
+    float db = d < 1.0 ? 2.0 * d : 0.0;
+    float q = (d - 1.0) * 4.0;
+    float rim = 0.32 * exp(-q * q);
+    float dr = rim * (-8.0 * q);
+    float fresh = 0.45 + 0.55 * r.y;
+    h += (bowl + rim) * rad * fresh;
+    g += (db + dr) * fresh * dv / max(dl, 1e-5);
+  }
+  return vec4(h, g);
+}
+
+void main() {
+  vec3 nb = normalize(vBody);
+  float lat = asin(clamp(nb.y, -1.0, 1.0));
+  float lon = atan(nb.x, nb.z);
+  vec2 uv = vec2(lon * (0.5 / PI) + 0.5, lat / PI + 0.5);
+  // seam-safe gradients (no mip seam at the antimeridian)
+  vec2 uv2 = vec2(fract(uv.x + 0.5), uv.y);
+  vec2 ax = dFdx(uv), ay = dFdy(uv), bx = dFdx(uv2), by = dFdy(uv2);
+  vec2 gx = vec2(abs(ax.x) <= abs(bx.x) ? ax.x : bx.x, ax.y);
+  vec2 gy = vec2(abs(ay.x) <= abs(by.x) ? ay.x : by.x, ay.y);
+  vec3 alb = textureGrad(uColor, uv, gx, gy).rgb;
+  vec3 tn = textureGrad(uNormal, uv, gx, gy).xyz * 2.0 - 1.0;
+  vec3 E = vec3(nb.z, 0.0, -nb.x);
+  float le = length(E);
+  E = le > 1e-5 ? E / le : vec3(1.0, 0.0, 0.0);
+  vec3 N = cross(nb, E);
+  vec3 n = normalize((E * tn.x + N * tn.y) * uNScale + nb * tn.z);
+
+  // south polar cap: sharper LOLA relief and cleaned colour, no equirect pinch
+  vec2 cuv = nb.xz * (0.5 / CAP_S) + 0.5;
+  vec2 cgx = dFdx(cuv), cgy = dFdy(cuv);
+  float s = -nb.y;
+  if (s > 0.962) {
+    float w = smoothstep(0.9659, 0.9744, s);
+    vec3 cc = textureGrad(uCapC, cuv, cgx, cgy).rgb;
+    vec3 cn = textureGrad(uCapN, cuv, cgx, cgy).xyz * 2.0 - 1.0;
+    cn = vec3(cn.x, -cn.z, cn.y);
+    float up = dot(cn, nb);
+    vec3 cp = normalize(nb * up + (cn - nb * up) * uNScale);
+    alb = mix(alb, cc, w);
+    n = normalize(mix(n, cp, w));
+  }
+
+  // close-up only: small craters below the resolution of the maps
+  if (uDetail > 0.003) {
+    float fw = length(fwidth(vBody));
+    vec4 c1 = craters(nb * 70.0);
+    vec4 c2 = craters(nb * 190.0 + 7.3);
+    float f1 = smoothstep(0.6, 0.2, fw * 70.0) * uDetail;
+    float f2 = smoothstep(0.6, 0.2, fw * 190.0) * uDetail;
+    vec3 g = c1.yzw * (0.3 * f1) + c2.yzw * (0.2 * f2);
+    g -= nb * dot(g, nb);
+    n = normalize(n - g);
+    alb *= 1.0 + 0.2 * (c1.x * f1 + c2.x * f2);
+  }
+
+  vec3 nW = normalize(uRot * n);
+  vec3 gW = normalize(uRot * nb);
+  vec3 V = normalize(cameraPosition - vWPos);
+  float mu0g = dot(gW, uSun);
+  float mu0 = max(dot(nW, uSun), 0.0);
+  float mu = max(dot(gW, V), 0.0);
+  // Lunar-Lambert: bright right to the limb, unlike a matte ball
+  float lun = 0.42 * mu0 + 1.16 * mu0 / (mu0 + mu + 0.02);
+  // hard terminator; sunward slopes catch light a little past it, grazing light steepened
+  float term = smoothstep(-0.04, 0.012, mu0g);
+  float graze = mix(smoothstep(0.0, 0.14, mu0), 1.0, smoothstep(0.08, 0.4, mu0g));
+  lun *= term * graze;
+  vec3 col = alb * (uSunCol * lun + uEarthCol * (0.3 + 0.7 * max(dot(nW, uEarth), 0.0)));
+  col += uRimCol * pow(1.0 - mu, 3.0) * (1.0 - term);
+  gl_FragColor = vec4(col, uFade);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+const STAR_VS = /* glsl */`
+attribute float aSize;
+attribute vec3 aCol;
+attribute float aPh;
+uniform float uPx;
+uniform float uTime;
+uniform float uTw;
+varying vec3 vCol;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  gl_PointSize = aSize * uPx;
+  vCol = aCol * (1.0 + uTw * 0.35 * sin(uTime * (0.5 + aPh * 1.9) + aPh * 50.0));
+}`;
+const STAR_FS = /* glsl */`
+varying vec3 vCol;
+void main() {
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float d = dot(q, q);
+  if (d > 1.0) discard;
+  float a = exp(-d * 4.5);
+  gl_FragColor = vec4(vCol * a, a);
+}`;
+
+const UV_VS = /* glsl */`
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const HALO_FS = /* glsl */`
+uniform vec3 uCol;
+uniform vec2 uSun2;
+uniform float uLimb;
+uniform float uA;
+varying vec2 vUv;
+void main() {
+  vec2 p = (vUv - 0.5) * 3.6;
+  float r = length(p) / uLimb;
+  if (r < 0.985) discard;
+  float x = r - 1.0;
+  float a = 0.5 * exp(-x * 11.0) + 0.14 * exp(-x * 2.6);
+  a *= (0.35 + 0.65 * max(0.0, dot(p / max(length(p), 1e-4), uSun2)));
+  a *= smoothstep(0.985, 1.004, r) * smoothstep(1.75, 1.45, r) * uA;
+  gl_FragColor = vec4(uCol * a, a);
+}`;
+
+const BODY_VS = /* glsl */`
+varying vec3 vBody;
+void main() { vBody = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+// marker ring (dashed) + completion ping, drawn on a cap around the south pole
+const MARK_FS = /* glsl */`
+uniform vec3 uCol;
+uniform float uMarkR;
+uniform float uMarkA;
+uniform float uPingR;
+uniform float uPingA;
+uniform float uTime;
+varying vec3 vBody;
+void main() {
+  vec3 b = normalize(vBody);
+  float ang = acos(clamp(-b.y, -1.0, 1.0));
+  float fw = fwidth(ang) * 1.2;
+  float ring = 1.0 - smoothstep(0.0012, 0.0012 + fw, abs(ang - uMarkR));
+  float az = atan(b.z, b.x) * (36.0 / 6.283185307) + uTime * 0.6;
+  float fa = fwidth(az);
+  float dash = smoothstep(0.25 - fa, 0.25 + fa, abs(fract(az) - 0.5));
+  float ping = (1.0 - smoothstep(0.0, 0.006 + fw, abs(ang - uPingR))) * uPingA;
+  float a = ring * dash * uMarkA + ping;
+  if (a < 0.002) discard;
+  gl_FragColor = vec4(uCol * a, a);
+}`;
+
+/* ── Geometry helpers ────────────────────────────────────────────── */
+// One printed bead: an elliptical tube around the dome axis. Indices run along the arc,
+// so setDrawRange() can show a ring that is only partly printed.
+function ringGeometry(THREE, r, hw, hh, segs, rad) {
+  const pos = new Float32Array((segs + 1) * (rad + 1) * 3), nor = new Float32Array(pos.length);
+  let p = 0;
+  for (let i = 0; i <= segs; i++) {
+    const a = (i / segs) * TAU, ca = Math.cos(a), sa = Math.sin(a);
+    for (let j = 0; j <= rad; j++) {
+      const b = (j / rad) * TAU, cb = Math.cos(b), sb = Math.sin(b);
+      const rr = r + hw * cb;
+      pos[p] = rr * ca; pos[p + 1] = hh * sb; pos[p + 2] = rr * sa;
+      let nx = cb / hw, ny = sb / hh;
+      const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+      nor[p] = nx * ca; nor[p + 1] = ny; nor[p + 2] = nx * sa;
+      p += 3;
+    }
+  }
+  const idx = new Uint16Array(segs * rad * 6);
+  let k = 0;
+  for (let i = 0; i < segs; i++) {
+    for (let j = 0; j < rad; j++) {
+      const a = i * (rad + 1) + j, b = (i + 1) * (rad + 1) + j, c = b + 1, d = a + 1;
+      idx[k++] = a; idx[k++] = d; idx[k++] = b;
+      idx[k++] = b; idx[k++] = d; idx[k++] = c;
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.userData.perSeg = rad * 6;
+  return g;
+}
+
+function glowTexture(THREE) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(0.15, 'rgba(255,255,255,0.7)');
+  gr.addColorStop(0.4, 'rgba(255,255,255,0.18)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/* ── One figure ──────────────────────────────────────────────────── */
+function mount(el, THREE) {
+  const nodes = [];
+  const cleanups = [];
+  let renderer = null, disposed = false;
+  el.__moon3dDispose = () => {
+    disposed = true;
+    cleanups.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
+    nodes.forEach((n) => n.remove());
+    if (renderer) { try { renderer.dispose(); renderer.forceContextLoss(); } catch (_) { /* ignore */ } }
+  };
+  const on = (t, type, fn, opt) => { t.addEventListener(type, fn, opt); cleanups.push(() => t.removeEventListener(type, fn, opt)); };
+
+  /* Colours */
+  const cs = getComputedStyle(el);
+  const css = (name, fb) => (cs.getPropertyValue(name) || '').trim() || fb;
+  const accentCss = css('--fx-accent', '#b9a8ff');
+  const accent = new THREE.Color().setStyle(accentCss);
+  const concrete = new THREE.Color().setStyle(css('--fx-concrete', '#cfc8bb'));
+  const srgb = (c, k, a) => {
+    const s = c.clone().convertLinearToSRGB();
+    const f = (v) => Math.round(clamp(v * k, 0, 1) * 255);
+    return `rgba(${f(s.r)},${f(s.g)},${f(s.b)},${a})`;
+  };
+  const bgC = new THREE.Color().setStyle(css('--fx-bg', '#0c1c2c'));
+
+  /* DOM */
+  const canvas = document.createElement('canvas');
+  canvas.tabIndex = 0;
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'The Moon, rendered from NASA orbiter imagery and laser-altimeter relief, with an illustrative 3D-printed habitat dome near the south pole. Drag, or use the arrow keys, to turn it.');
+  canvas.style.cssText = 'cursor:grab;outline:none;border-radius:inherit;touch-action:pan-y;background:' +
+    `radial-gradient(38% 30% at 14% 16%, ${srgb(accent, 1, 0.08)}, transparent 72%),` +
+    `radial-gradient(120% 95% at 50% 48%, ${srgb(bgC, 1.25, 1)} 0%, ${srgb(bgC, 1, 1)} 42%, ${srgb(bgC, 0.42, 1)} 100%)`;
+  el.appendChild(canvas); nodes.push(canvas);
+
+  const hint = document.createElement('div');
+  hint.className = 'fx-hint';
+  hint.textContent = 'Drag to turn the Moon';
+  hint.style.transition = 'opacity .6s';
+  el.appendChild(hint); nodes.push(hint);
+
+  // site label: a leader line from the dome to a small pill, outside the disc when it fits
+  const tag = document.createElement('div');
+  tag.setAttribute('aria-hidden', 'true');
+  tag.style.cssText = 'position:absolute;inset:0;z-index:2;pointer-events:none;opacity:0;transition:opacity .4s';
+  const lead = document.createElement('div');
+  lead.style.cssText = 'position:absolute;left:0;top:0;height:1px;background:var(--fx-accent);opacity:.85;transform-origin:0 50%;will-change:transform';
+  const dot = document.createElement('div');
+  dot.style.cssText = 'position:absolute;left:-2.5px;top:-2.5px;width:5px;height:5px;border-radius:50%;background:var(--fx-accent);will-change:transform';
+  const tagTx = document.createElement('div');
+  tagTx.style.cssText = 'position:absolute;left:0;top:0;white-space:nowrap;font:600 12px/1.25 var(--display);color:var(--fx-ink);' +
+    'background:rgba(10,22,34,.62);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:5px 9px 6px;border-radius:8px;will-change:transform';
+  const tagSub = document.createElement('span');
+  tagSub.style.cssText = 'display:block;font-weight:500;font-size:11px;color:var(--fx-muted)';
+  tagSub.textContent = 'illustrative · south pole';
+  tagTx.append('3D-printed habitat', tagSub);
+  tag.append(lead, dot, tagTx);
+  el.appendChild(tag); nodes.push(tag);
+  let tagW = 0, tagH = 0;
+
+  const ui = document.createElement('div');
+  ui.className = 'fx-ui';
+  ui.style.pointerEvents = 'none';
+  const flyBtn = document.createElement('button');
+  flyBtn.type = 'button';
+  flyBtn.className = 'fx-btn ghost';
+  flyBtn.textContent = 'Fly to the habitat';
+  flyBtn.setAttribute('aria-pressed', 'false');
+  flyBtn.style.cssText = 'pointer-events:auto;background:rgba(10,22,34,.5);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)';
+  const credit = document.createElement('a');
+  credit.className = 'fx-label';
+  credit.href = 'https://svs.gsfc.nasa.gov/4720';
+  credit.target = '_blank';
+  credit.rel = 'noopener';
+  credit.textContent = 'Imagery: NASA SVS';
+  credit.title = 'NASA Scientific Visualization Studio, CGI Moon Kit (LRO camera colour, LOLA elevation)';
+  credit.style.cssText = 'margin-left:auto;pointer-events:auto;font-size:11px;color:var(--fx-muted);opacity:.8;text-decoration:none;text-shadow:0 1px 6px rgba(0,0,0,.8)';
+  ui.append(flyBtn, credit);
+  el.appendChild(ui); nodes.push(ui);
+
+  /* Renderer */
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'default' });
+  if (!renderer.capabilities.isWebGL2) throw new Error('WebGL2 unavailable');
+  renderer.setClearColor(0x000000, 0);
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  let shaderFailed = false;
+  renderer.debug.onShaderError = () => { shaderFailed = true; };
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(FOV0, 4 / 3, 0.005, 200);
+
+  const SUN = new THREE.Vector3(-0.85, -0.05, 0.55).normalize();
+  const EARTH = new THREE.Vector3(0.62, 0.3, 0.72).normalize();
+  const SUN_I = 1.25;
+
+  /* Stars */
+  const NS = 1100;
+  const sp = new Float32Array(NS * 3), ss = new Float32Array(NS), sc = new Float32Array(NS * 3), sph = new Float32Array(NS);
+  let seed = 0x5eed;
+  const rnd = () => { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  for (let i = 0; i < NS; i++) {
+    const z = rnd() * 2 - 1, a = rnd() * TAU, r = Math.sqrt(1 - z * z);
+    sp[i * 3] = r * Math.cos(a) * 60; sp[i * 3 + 1] = z * 60; sp[i * 3 + 2] = r * Math.sin(a) * 60;
+    const m = Math.pow(rnd(), 3.4);
+    ss[i] = 1.1 + m * 3.2;
+    const t = rnd(), k = 0.16 + 0.84 * m;
+    const c = t < 0.3 ? [0.75, 0.85, 1] : t < 0.85 ? [1, 1, 1] : [1, 0.86, 0.7];
+    sc[i * 3] = c[0] * k; sc[i * 3 + 1] = c[1] * k; sc[i * 3 + 2] = c[2] * k;
+    sph[i] = rnd();
+  }
+  const sg = new THREE.BufferGeometry();
+  sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+  sg.setAttribute('aSize', new THREE.BufferAttribute(ss, 1));
+  sg.setAttribute('aCol', new THREE.BufferAttribute(sc, 3));
+  sg.setAttribute('aPh', new THREE.BufferAttribute(sph, 1));
+  const starMat = new THREE.ShaderMaterial({
+    uniforms: { uPx: { value: 1 }, uTime: { value: 0 }, uTw: { value: 1 } },
+    vertexShader: STAR_VS, fragmentShader: STAR_FS,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+  });
+  const stars = new THREE.Points(sg, starMat);
+  stars.renderOrder = -10;
+  stars.frustumCulled = false;
+  scene.add(stars);
+
+  /* Moon */
+  const moonGroup = new THREE.Group();
+  moonGroup.rotation.order = 'XYZ';
+  scene.add(moonGroup);
+  const moonU = {
+    uColor: { value: null }, uNormal: { value: null }, uCapC: { value: null }, uCapN: { value: null },
+    uRot: { value: new THREE.Matrix3() },
+    uSun: { value: SUN }, uEarth: { value: EARTH },
+    uSunCol: { value: new THREE.Color(1.0, 0.97, 0.92).multiplyScalar(SUN_I) },
+    uEarthCol: { value: new THREE.Color(0.5, 0.62, 1.0).lerp(accent, 0.2).multiplyScalar(0.032) },
+    uRimCol: { value: accent.clone().multiplyScalar(0.05) },
+    uNScale: { value: 0.8 }, uFade: { value: 0 }, uDetail: { value: 0 },
+  };
+  const moonMat = new THREE.ShaderMaterial({ uniforms: moonU, vertexShader: MOON_VS, fragmentShader: MOON_FS, transparent: true });
+  const moon = new THREE.Mesh(new THREE.SphereGeometry(1, 192, 96), moonMat);
+  moon.visible = false;
+  moonGroup.add(moon);
+
+  const haloU = { uCol: { value: accent.clone() }, uSun2: { value: new THREE.Vector2(-1, 0) }, uLimb: { value: 1.02 }, uA: { value: 0 } };
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 3.6), new THREE.ShaderMaterial({
+    uniforms: haloU, vertexShader: UV_VS, fragmentShader: HALO_FS,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+  }));
+  halo.renderOrder = -9;
+  scene.add(halo);
+
+  /* Lights for the dome and printer (the regolith shades itself) */
+  const sun = new THREE.DirectionalLight(0xfff6ea, SUN_I * Math.PI);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  Object.assign(sun.shadow.camera, { left: -0.32, right: 0.32, top: 0.32, bottom: -0.32, near: 0.6, far: 2.6 });
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.bias = -0.0004;
+  sun.shadow.radius = 2;
+  scene.add(sun, sun.target);
+  scene.add(new THREE.AmbientLight(new THREE.Color(0.55, 0.65, 1.0).lerp(accent, 0.3), 0.22));
+
+  /* Habitat site at the south pole (Shackleton crater rim, ~89.9° S) */
+  const site = new THREE.Group();
+  site.position.set(0, -1, 0);
+  site.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI); // local +y points outward
+  moonGroup.add(site);
+
+  const shadowCap = new THREE.Mesh(new THREE.SphereGeometry(1.001, 96, 10, 0, TAU, Math.PI - 0.42, 0.42),
+    new THREE.ShadowMaterial({ opacity: 0.85, depthWrite: false }));
+  shadowCap.receiveShadow = true;
+  shadowCap.renderOrder = 1;
+  moonGroup.add(shadowCap);
+
+  const markU = { uCol: { value: accent.clone() }, uMarkR: { value: 0.15 }, uMarkA: { value: 0.75 }, uPingR: { value: 0 }, uPingA: { value: 0 }, uTime: { value: 0 } };
+  const marker = new THREE.Mesh(new THREE.SphereGeometry(1.0016, 128, 10, 0, TAU, Math.PI - 0.38, 0.38), new THREE.ShaderMaterial({
+    uniforms: markU, vertexShader: BODY_VS, fragmentShader: MARK_FS,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+  }));
+  marker.renderOrder = 2;
+  moonGroup.add(marker);
+
+  // printed rings
+  const layers = [];
+  const layerY = new Float32Array(NL), layerR = new Float32Array(NL);
+  const wet = concrete.clone().multiplyScalar(0.5);
+  for (let k = 0; k < NL; k++) {
+    const y = (k + 0.5) / NL;
+    layerY[k] = y * DOME_H;
+    layerR[k] = Math.max(LAYER * 0.55, DOME_R * Math.pow(1 - Math.pow(y, 2.25), 0.55));
+    const segs = 72, hw = LAYER * 0.62, hh = LAYER * 0.56;
+    const mat = new THREE.MeshStandardMaterial({ color: concrete, roughness: 0.93, metalness: 0, emissive: accent, emissiveIntensity: 0 });
+    const mesh = new THREE.Mesh(ringGeometry(THREE, layerR[k], hw, hh, segs, 8), mat);
+    mesh.position.y = layerY[k];
+    mesh.castShadow = true;
+    const gmat = new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    const glow = new THREE.Mesh(ringGeometry(THREE, layerR[k], hw * 2.3, hh * 2.1, segs, 8), gmat);
+    glow.position.y = layerY[k];
+    glow.renderOrder = 3;
+    site.add(mesh, glow);
+    layers.push({ mesh, mat, glow, gmat, segs, at: -9 });
+  }
+
+  // printer: a tripod with a drop tube and a slewing arm
+  const metal = new THREE.MeshStandardMaterial({ color: 0x9aa6b4, roughness: 0.5, metalness: 0.25 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x3a4552, roughness: 0.6, metalness: 0.2 });
+  const unitCyl = new THREE.CylinderGeometry(1, 1, 1, 8);
+  const apex = new THREE.Vector3(0, APEX, 0);
+  for (let i = 0; i < 3; i++) {
+    const a = Math.PI / 2 + (i * TAU) / 3, foot = new THREE.Vector3(Math.cos(a) * LEG_R, 0, Math.sin(a) * LEG_R);
+    const leg = new THREE.Mesh(unitCyl, metal);
+    leg.scale.set(0.0014, foot.distanceTo(apex), 0.0014);
+    leg.position.copy(foot).add(apex).multiplyScalar(0.5);
+    leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), apex.clone().sub(foot).normalize());
+    leg.castShadow = true;
+    site.add(leg);
+    const pad = new THREE.Mesh(unitCyl, dark);
+    pad.scale.set(0.004, 0.0015, 0.004);
+    pad.position.copy(foot);
+    site.add(pad);
+  }
+  const hub = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.005, 0.008), dark);
+  hub.position.copy(apex);
+  hub.castShadow = true;
+  site.add(hub);
+  const tube = new THREE.Mesh(unitCyl, metal);
+  tube.castShadow = true;
+  site.add(tube);
+  const arm = new THREE.Group();
+  const armBar = new THREE.Mesh(new THREE.BoxGeometry(1, 0.0018, 0.0018), metal);
+  armBar.castShadow = true;
+  const nozzle = new THREE.Mesh(new THREE.ConeGeometry(0.0024, 0.007, 10), dark);
+  nozzle.rotation.x = Math.PI;
+  nozzle.castShadow = true;
+  arm.add(armBar, nozzle);
+  site.add(arm);
+
+  const glowTex = glowTexture(THREE);
+  const sprite = (color, order) => {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, sizeAttenuation: false, toneMapped: false }));
+    s.renderOrder = order;
+    site.add(s);
+    return s;
+  };
+  const spark = sprite(accent, 4), sparkCore = sprite(0xffffff, 5), beacon = sprite(accent, 4);
+  beacon.position.set(0, APEX + 0.006, 0);
+
+  /* State */
+  let W = 0, H = 0, Rpx = 100, camD = 4.8;
+  let yaw = YAW0, pitch = PITCH0, yawVel = OMEGA0, pitchVel = 0;
+  let zoomOn = false, zoomLin = 0, zoomT = 0, zoomElev = 0.5;
+  let reduced = REDUCED.matches;
+  let clock = 0, lastInput = -99, fade = 0, ready = false;
+  let prog = reduced ? NL : 0, phase = reduced ? 'done' : 'print', phaseT = 0, doneAt = -99, domeFade = 1;
+  let onScreen = false, raf = 0, last = 0, pending = 0;
+  let dragging = false, pid = -1, lx = 0, ly = 0, lt = 0, vx = 0, vy = 0, moved = 0, lastMoveT = 0, dragType = 'mouse';
+  let focusKbd = false, flip = null;
+
+  const v3 = new THREE.Vector3(), v3b = new THREE.Vector3(), siteW = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
+  const camPos = new THREE.Vector3(), camTgt = new THREE.Vector3(), camUp = new THREE.Vector3();
+  const home = new THREE.Vector3(), closeP = new THREE.Vector3(), closeT = new THREE.Vector3(), back = new THREE.Vector3();
+  const Y = new THREE.Vector3(0, 1, 0), Zp = new THREE.Vector3(0, 0, 1);
+
+  /* Layout */
+  function layout() {
+    const w = el.clientWidth, h = el.clientHeight;
+    if (!w || !h) return false;
+    const small = Math.min(w, window.innerWidth || w) < 640;
+    const dpr = Math.min(window.devicePixelRatio || 1, small ? 1.5 : 2);
+    const changed = w !== W || h !== H || renderer.getPixelRatio() !== dpr;
+    W = w; H = h;
+    if (changed) {
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(W, H, false);
+      starMat.uniforms.uPx.value = dpr;
+    }
+    camera.aspect = W / H;
+    // globe radius ≈ 0.4 × height (less if the card is narrow)
+    const fitK = 0.8 * Math.min(1, (W / H) / 1.2) * (W < 420 ? 0.92 : 1);
+    const t = Math.tan((FOV0 * Math.PI) / 360);
+    camD = Math.sqrt(1 + 1 / ((fitK * t) * (fitK * t)));
+    Rpx = (fitK * H) / 2;
+    return changed;
+  }
+
+  /* Dome animation */
+  function stepDome(dt, visible) {
+    if (reduced) { prog = NL; phase = 'done'; domeFade = 1; return; }
+    phaseT += dt;
+    if (phase === 'print') {
+      if (!visible || !ready || fade < 0.6) return;
+      const before = prog;
+      prog = Math.min(NL, prog + dt * RATE * (prog < 1 ? 0.8 : 1));
+      for (let k = Math.floor(before); k < Math.floor(prog); k++) layers[k].at = clock;
+      if (prog >= NL) { phase = 'done'; phaseT = 0; doneAt = clock; }
+    } else if (phase === 'done') {
+      if (phaseT > HOLD && visible) { phase = 'fade'; phaseT = 0; }
+    } else if (phase === 'fade') {
+      domeFade = 1 - smooth(0, 0.9, phaseT);
+      if (phaseT > 1) { phase = 'print'; phaseT = 0; prog = 0; domeFade = 1; layers.forEach((L) => { L.at = -9; }); }
+    }
+  }
+
+  function applyDome(lit, facing) {
+    const m = Math.min(NL, Math.floor(prog)), frac = prog - m;
+    const fadeTr = domeFade < 0.999;
+    for (let k = 0; k < NL; k++) {
+      const L = layers[k];
+      const partial = k === m && frac > 0.0005;
+      const show = k < m || partial;
+      L.mesh.visible = show;
+      L.glow.visible = false;
+      if (!show) continue;
+      const segsShown = partial ? Math.max(1, Math.floor(frac * L.segs)) : L.segs;
+      const cnt = segsShown * L.mesh.geometry.userData.perSeg;
+      L.mesh.geometry.setDrawRange(0, cnt);
+      L.glow.geometry.setDrawRange(0, cnt);
+      const g = reduced ? 0 : partial ? 1 : Math.exp(-(clock - L.at) / 0.7);
+      L.mat.color.copy(concrete).lerp(wet, g * 0.8);
+      L.mat.emissiveIntensity = g * 1.6;
+      if (L.mat.transparent !== fadeTr) { L.mat.transparent = fadeTr; L.mat.needsUpdate = true; }
+      L.mat.opacity = domeFade;
+      if (g > 0.02 && !fadeTr) { L.glow.visible = true; L.gmat.opacity = 0.15 * g * (0.55 + 0.45 * lit); }
+    }
+    // printer arm and nozzle
+    const printing = phase === 'print' && m < NL;
+    const A0 = 0.6;
+    let armY, armR, ang;
+    if (printing) {
+      armR = layerR[m]; ang = A0 + frac * TAU;
+      armY = layerY[m] + LAYER * 0.7 + 0.0035;
+    } else {
+      const t = reduced ? 1 : smooth(0, 1.4, clock - doneAt);
+      armR = layerR[NL - 1] * (1 - t) + 0.006 * t; ang = A0;
+      armY = (layerY[NL - 1] + LAYER * 0.7 + 0.0035) * (1 - t) + (APEX - 0.006) * t;
+    }
+    arm.position.set(0, armY, 0);
+    arm.rotation.y = -ang;
+    armBar.scale.x = Math.max(0.002, armR);
+    armBar.position.x = armR / 2;
+    nozzle.position.set(armR, -0.0035, 0);
+    const tl = Math.max(0.001, APEX - armY);
+    tube.scale.set(0.0012, tl, 0.0012);
+    tube.position.set(0, armY + tl / 2, 0);
+    const showSpark = printing && frac > 0.0005 && facing > 0.04;
+    spark.visible = sparkCore.visible = showSpark;
+    if (showSpark) {
+      spark.position.set(layerR[m] * Math.cos(ang), layerY[m] + LAYER * 0.3, layerR[m] * Math.sin(ang));
+      sparkCore.position.copy(spark.position);
+      const fl = 0.8 + 0.2 * Math.sin(clock * 37) * Math.sin(clock * 23);
+      const zs = 0.0105 * (1 + zoomT * 1.6) * fl;
+      spark.scale.set(zs, zs, 1);
+      sparkCore.scale.set(zs * 0.32, zs * 0.32, 1);
+    }
+    beacon.visible = !printing && domeFade > 0.5 && facing > 0.04;
+    if (beacon.visible) {
+      const ph = reduced ? 0.3 : (clock % 1.7);
+      const pulse = 0.25 + 0.75 * Math.exp(-ph / 0.22);
+      const zs = (0.004 + 0.006 * pulse) * (1 + zoomT * 1.4);
+      beacon.scale.set(zs, zs, 1);
+      beacon.material.opacity = 0.5 + 0.5 * pulse;
+    }
+    // completion ping
+    const pa = clock - doneAt;
+    if (!reduced && pa >= 0 && pa < 2.4) {
+      const e = 1 - Math.pow(1 - pa / 2.4, 3);
+      markU.uPingR.value = 0.05 + 0.3 * e;
+      markU.uPingA.value = 0.9 * Math.pow(1 - pa / 2.4, 2);
+    } else markU.uPingA.value = 0;
+  }
+
+  /* Camera */
+  function placeCamera() {
+    moonGroup.rotation.set(pitch, yaw, 0);
+    moonGroup.updateMatrixWorld(true);
+    siteW.set(0, -1, 0).applyQuaternion(moonGroup.quaternion);
+    home.set(0, 0, camD);
+    // close-up: above the dome, coming in from our side
+    back.copy(Zp).addScaledVector(siteW, -Zp.dot(siteW));
+    if (back.lengthSq() < 1e-6) back.copy(Y).addScaledVector(siteW, -Y.dot(siteW));
+    back.normalize();
+    const dist = 0.5;
+    closeP.copy(siteW).addScaledVector(siteW, Math.sin(zoomElev) * dist).addScaledVector(back, Math.cos(zoomElev) * dist);
+    closeT.copy(siteW).multiplyScalar(1 + DOME_H * 0.75);
+    const t = zoomT;
+    camPos.lerpVectors(home, closeP, t);
+    const rmin = 1.02 + 0.06 * Math.sin(Math.PI * t);
+    if (camPos.length() < rmin) camPos.setLength(rmin);
+    camTgt.set(0, -0.1 * (1 - t), 0).lerp(closeT, t);
+    camUp.copy(Y).lerp(siteW, t).normalize();
+    camera.position.copy(camPos);
+    camera.up.copy(camUp);
+    camera.lookAt(camTgt);
+    camera.fov = FOV0 + (FOV1 - FOV0) * t;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+  }
+
+  function render() {
+    if (disposed || !W) return;
+    placeCamera();
+    moonU.uRot.value.setFromMatrix4(moonGroup.matrixWorld);
+    moonU.uDetail.value = zoomT;
+    moonU.uNScale.value = 0.8 + 0.2 * zoomT;
+    moonU.uFade.value = fade;
+    moonMat.transparent = fade < 1;
+    // the sun follows the site so its shadow map stays tight around the dome
+    sun.position.copy(siteW).addScaledVector(SUN, 1.6);
+    sun.target.position.copy(siteW);
+    sun.target.updateMatrixWorld();
+    const lit = smooth(-0.02, 0.15, siteW.dot(SUN));
+    shadowCap.material.opacity = 0.85 * lit;
+    // halo billboard
+    halo.quaternion.copy(camera.quaternion);
+    const dl = camera.position.length();
+    haloU.uLimb.value = dl > 1.05 ? dl / Math.sqrt(dl * dl - 1) : 1;
+    v3.copy(SUN).applyQuaternion(tmpQ.copy(camera.quaternion).invert());
+    haloU.uSun2.value.set(v3.x, v3.y).normalize();
+    haloU.uA.value = 0.55 * fade * (1 - zoomT);
+    starMat.uniforms.uTime.value = clock;
+    starMat.uniforms.uTw.value = reduced ? 0 : 1;
+    markU.uTime.value = reduced ? 0 : clock;
+    markU.uMarkA.value = 0.7 * fade * (1 - 0.45 * zoomT) * domeFade;
+    // does the site face us?
+    v3.copy(camera.position).sub(siteW).normalize();
+    const facing = siteW.dot(v3);
+    site.visible = facing > -0.35 && fade > 0.4;
+    marker.visible = fade > 0.4;
+    applyDome(lit, facing);
+    renderer.render(scene, camera);
+    if (shaderFailed) { shaderFailed = false; fallback(el, 'shader compile error'); return; }
+    placeTag(facing);
+  }
+
+  function placeTag(facing) {
+    v3b.set(0, zoomT > 0.5 ? DOME_H * 1.05 : APEX * 0.6, 0);
+    site.localToWorld(v3b);
+    v3b.project(camera);
+    const show = ready && fade > 0.5 && facing > 0.12 && v3b.z < 1;
+    tag.style.opacity = show ? '1' : '0';
+    if (!show) return;
+    if (!tagW) { tagW = tagTx.offsetWidth; tagH = tagTx.offsetHeight; }
+    const ax = (v3b.x * 0.5 + 0.5) * W, ay = (-v3b.y * 0.5 + 0.5) * H;
+    let tx = 0, ty = ay - 10, right = true, placed = false;
+    if (zoomT < 0.5) {
+      // outside the limb, level with the site, if there is room on either side
+      v3.set(0, 0, 0).project(camera);
+      const cx = (v3.x * 0.5 + 0.5) * W, cy = (-v3.y * 0.5 + 0.5) * H;
+      const dl = camera.position.length();
+      const rl = (H / 2) / Math.tan((camera.fov * Math.PI) / 360) / Math.sqrt(Math.max(1e-3, dl * dl - 1));
+      const dy = ty - cy, half = Math.sqrt(Math.max(0, rl * rl - dy * dy));
+      if (cx + half + 16 + tagW <= W - 10) { tx = Math.max(cx + half + 16, ax + 30); placed = true; }
+      else if (cx - half - 16 - tagW >= 10) { tx = Math.min(cx - half - 16, ax - 30); right = false; placed = true; }
+    }
+    if (!placed) {
+      const off = zoomT > 0.5 ? 64 : 30;
+      ty = ay - off * 0.85;
+      right = ax + off + tagW <= W - 10;
+      tx = right ? ax + off : ax - off;
+    }
+    ty = clamp(ty, tagH / 2 + 36, H - tagH / 2 - 60);
+    const bx = clamp(right ? tx : tx - tagW, 8, W - tagW - 8);
+    tx = right ? bx : bx + tagW;
+    const dx = tx - ax, dy2 = ty - ay;
+    lead.style.width = `${Math.hypot(dx, dy2).toFixed(1)}px`;
+    lead.style.transform = `translate(${ax.toFixed(1)}px,${ay.toFixed(1)}px) rotate(${Math.atan2(dy2, dx).toFixed(4)}rad)`;
+    dot.style.transform = `translate(${ax.toFixed(1)}px,${ay.toFixed(1)}px)`;
+    tagTx.style.transform = `translate(${bx.toFixed(1)}px,${(ty - tagH / 2).toFixed(1)}px)`;
+  }
+
+  /* Loop */
+  function step(dt) {
+    clock += dt;
+    if (ready) fade = reduced ? 1 : Math.min(1, fade + dt / 0.9);
+    if (!dragging) {
+      if (!reduced) {
+        const target = OMEGA0 * (1 - 0.6 * zoomT);
+        yawVel += (target - yawVel) * (1 - Math.exp(-dt / 1.1));
+        yaw += yawVel * dt;
+        pitch += pitchVel * dt;
+        pitchVel *= Math.exp(-dt / 0.3);
+        if (!zoomOn && clock - lastInput > 3.5) pitch += (PITCH0 - pitch) * (1 - Math.exp(-dt / 2.4));
+      }
+      pitch = clamp(pitch, PITCH_MIN, PITCH_MAX);
+    }
+    if (yaw > 1e4 || yaw < -1e4) yaw %= TAU;
+    const zt = zoomOn ? 1 : 0;
+    if (zoomLin !== zt) zoomLin = reduced ? zt : clamp(zoomLin + ((zt ? 1 : -1) * dt) / 1.7, 0, 1);
+    zoomT = ease(zoomLin);
+    v3.set(0, -1, 0).applyEuler(moonGroup.rotation);
+    stepDome(dt, v3.z > 0.05 || zoomT > 0.5);
+  }
+  function frame(now) {
+    raf = 0;
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    step(dt);
+    render();
+    sync();
+  }
+  const animating = () => !reduced || zoomLin !== (zoomOn ? 1 : 0) || (ready && fade < 1);
+  function shouldRun() { return onScreen && !document.hidden && !disposed && W > 0 && animating(); }
+  function sync() {
+    if (disposed) return;
+    if (shouldRun()) {
+      if (!raf) { if (!last || performance.now() - last > 100) last = performance.now(); raf = requestAnimationFrame(frame); }
+    } else if (raf) { cancelAnimationFrame(raf); raf = 0; }
+  }
+  function requestRender() {
+    if (raf || pending || disposed) return;
+    pending = requestAnimationFrame(() => { pending = 0; if (!raf) { step(0); render(); } });
+  }
+  const kick = () => { sync(); if (!raf) requestRender(); };
+
+  /* Input */
+  function updateFocus() {
+    canvas.style.outline = focusKbd && document.activeElement === canvas ? `2px solid ${accentCss}` : 'none';
+    canvas.style.outlineOffset = '-4px';
+  }
+  on(canvas, 'pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    focusKbd = false; updateFocus();
+    dragging = true; pid = e.pointerId; dragType = e.pointerType;
+    try { canvas.setPointerCapture(pid); } catch (_) { /* ignore */ }
+    lx = e.clientX; ly = e.clientY; lt = lastMoveT = e.timeStamp; vx = vy = 0; moved = 0;
+    canvas.style.cursor = 'grabbing';
+    lastInput = clock;
+  });
+  on(canvas, 'pointermove', (e) => {
+    if (!dragging || e.pointerId !== pid) return;
+    const dx = e.clientX - lx, dy = e.clientY - ly, dts = Math.max(1, e.timeStamp - lt) / 1000;
+    lx = e.clientX; ly = e.clientY; lt = e.timeStamp;
+    if (!dx && !dy) return;
+    const dyaw = dx * (zoomT > 0.5 ? 1 / (W * 0.55) : 1 / (Rpx * 0.95));
+    yaw += dyaw;
+    vx += (dyaw / dts - vx) * 0.4;
+    if (dragType !== 'touch') { // on touch, vertical moves scroll the page
+      if (zoomOn) zoomElev = clamp(zoomElev + dy / (H * 0.9), 0.18, 1.25);
+      else {
+        const dp = dy / (Rpx * 0.95);
+        pitch = clamp(pitch + dp, PITCH_MIN, PITCH_MAX);
+        vy += (dp / dts - vy) * 0.4;
+      }
+    }
+    moved += Math.abs(dx) + Math.abs(dy); lastMoveT = e.timeStamp; lastInput = clock;
+    if (moved > 8 && hint.style.opacity !== '0') hint.style.opacity = '0';
+    if (!raf) requestRender();
+  });
+  const endDrag = (e) => {
+    if (!dragging || e.pointerId !== pid) return;
+    dragging = false; pid = -1;
+    canvas.style.cursor = 'grab';
+    const stale = e.timeStamp - lastMoveT > 90;
+    yawVel = reduced || stale ? 0 : clamp(vx, -6, 6);
+    pitchVel = reduced || stale || zoomOn ? 0 : clamp(vy, -3, 3);
+    lastInput = clock;
+    kick();
+  };
+  on(canvas, 'pointerup', endDrag);
+  on(canvas, 'pointercancel', endDrag);
+  on(canvas, 'keydown', (e) => {
+    const k = e.key;
+    if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'ArrowUp' && k !== 'ArrowDown') return;
+    e.preventDefault();
+    focusKbd = true; updateFocus();
+    lastInput = clock;
+    if (k === 'ArrowLeft' || k === 'ArrowRight') {
+      const dir = k === 'ArrowRight' ? 1 : -1;
+      if (reduced) yaw += dir * 0.16; else yawVel = clamp(yawVel + dir * 0.9, -6, 6);
+    } else {
+      const dir = k === 'ArrowDown' ? 1 : -1;
+      if (zoomOn) zoomElev = clamp(zoomElev + dir * 0.1, 0.18, 1.25);
+      else if (reduced) pitch = clamp(pitch + dir * 0.12, PITCH_MIN, PITCH_MAX);
+      else pitchVel = clamp(pitchVel + dir * 1.2, -3, 3);
+    }
+    if (hint.style.opacity !== '0') hint.style.opacity = '0';
+    kick();
+  });
+  on(canvas, 'keyup', (e) => { if (e.key === 'Tab') { focusKbd = true; updateFocus(); } });
+  on(canvas, 'blur', () => { focusKbd = false; updateFocus(); });
+  on(flyBtn, 'click', () => {
+    zoomOn = !zoomOn;
+    flyBtn.textContent = zoomOn ? 'Whole Moon' : 'Fly to the habitat';
+    flyBtn.setAttribute('aria-pressed', zoomOn ? 'true' : 'false');
+    if (zoomOn) zoomElev = 0.5;
+    hint.style.opacity = '0';
+    lastInput = clock;
+    kick();
+  });
+
+  /* Lifecycle */
+  const ro = new ResizeObserver(() => { layout(); tagW = 0; if (W) requestRender(); });
+  ro.observe(el);
+  cleanups.push(() => ro.disconnect());
+  const io = new IntersectionObserver((entries) => {
+    for (const en of entries) onScreen = en.isIntersecting;
+    sync();
+    if (onScreen) requestRender();
+  }, { rootMargin: '60px 0px' });
+  io.observe(el);
+  cleanups.push(() => io.disconnect());
+  on(document, 'visibilitychange', sync);
+  const onRM = () => {
+    reduced = REDUCED.matches;
+    if (reduced) { yawVel = 0; pitchVel = 0; fade = ready ? 1 : 0; zoomLin = zoomOn ? 1 : 0; }
+    else { yawVel = OMEGA0; phase = 'done'; phaseT = 0; }
+    kick();
+  };
+  if (REDUCED.addEventListener) { REDUCED.addEventListener('change', onRM); cleanups.push(() => REDUCED.removeEventListener('change', onRM)); }
+  on(canvas, 'webglcontextlost', (e) => { e.preventDefault(); if (raf) { cancelAnimationFrame(raf); raf = 0; } });
+  on(canvas, 'webglcontextrestored', () => kick());
+  cleanups.push(() => { if (raf) cancelAnimationFrame(raf); if (pending) cancelAnimationFrame(pending); });
+
+  layout();
+  placeCamera();
+
+  /* Textures */
+  const loader = new THREE.TextureLoader();
+  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const load = (name, isColor, wrap) => loader.loadAsync(TEX + name).then((t) => {
+    t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.anisotropy = aniso;
+    if (wrap) t.wrapS = THREE.RepeatWrapping;
+    return t;
+  });
+  Promise.all([
+    load('moon-color.jpg', true, true), load('moon-normal.jpg', false, true),
+    load('moon-south.jpg', true, false), load('moon-south-n.jpg', false, false),
+  ]).then(([c, n, cc, cn]) => {
+    if (disposed) return;
+    moonU.uColor.value = c; moonU.uNormal.value = n; moonU.uCapC.value = cc; moonU.uCapN.value = cn;
+    moon.visible = true;
+    ready = true;
+    if (reduced) fade = 1;
+    try { renderer.compile(scene, camera); } catch (err) { fallback(el, err); return; }
+    if (shaderFailed) { fallback(el, 'shader compile error'); return; }
+    kick();
+  }).catch((err) => { if (!disposed) fallback(el, err); });
+
+  kick();
+}
+
+function boot() {
+  if (!root.classList.contains('webgl')) return; // moon.js has mounted the 2D version
+  document.querySelectorAll('[data-fx="moon"]').forEach((el) => {
+    if (el.__fxMoon3d || el.__fxMoon) return;
+    el.__fxMoon3d = true; // claim it now, so moon.js's safety net leaves it alone
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      io.disconnect();
+      if (el.__fxMoon) return; // a stale cached moon.js already mounted the 2D Moon
+      loadThree()
+        .then((THREE) => { try { mount(el, THREE); } catch (err) { fallback(el, err); } })
+        .catch((err) => fallback(el, err));
+    }, { rootMargin: '400px 0px' });
+    io.observe(el);
+  });
+}
+boot();

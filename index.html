@@ -15,7 +15,11 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@600&text=%EC%8B%A0%EB%AA%85%EC%88%98%EA%B5%90%EC%97%B0%EA%B5%AC%EC%8B%A4&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/style.css?v=2">
+<link rel="stylesheet" href="assets/hero3d.css?v=2">
+<link rel="stylesheet" href="assets/motion.css?v=2">
+<script>(function(){try{var c=document.createElement('canvas');if(c.getContext('webgl2'))document.documentElement.classList.add('webgl');}catch(e){}})();</script>
+<script type="importmap">{"imports":{"three":"./assets/vendor/three/three.module.js","three/addons/":"./assets/vendor/three/addons/"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -173,13 +177,6 @@
   </div>
 </section>
 
-<div class="ribbon" aria-hidden="true">
-  <div class="track">
-    <ul><li>3D concrete printing</li><li>Lunar construction</li><li>Self-healing cement composites</li><li>Self-heating cement composites</li><li>Seismic fragility</li><li>Machine learning</li><li>Ultrasonic testing</li><li>Computer vision</li><li>Low-carbon binders</li><li>Nuclear containment structures</li></ul>
-    <ul><li>3D concrete printing</li><li>Lunar construction</li><li>Self-healing cement composites</li><li>Self-heating cement composites</li><li>Seismic fragility</li><li>Machine learning</li><li>Ultrasonic testing</li><li>Computer vision</li><li>Low-carbon binders</li><li>Nuclear containment structures</li></ul>
-  </div>
-</div>
-
 <!-- ── Research ── -->
 <section class="band research" id="research">
   <div class="wrap">
@@ -224,7 +221,7 @@
         </div>
       </article>
       <article class="theme" data-tag="quake">
-        <div class="fx" data-fx="shake" role="group" aria-label="Interactive: a shake table with a containment structure and a frame"></div>
+        <div class="fx" data-fx="shake" role="group" aria-label="Interactive: a containment structure and a frame under a synthetic earthquake"></div>
         <div class="tx">
           <h3>Earthquake engineering and fragility</h3>
           <p>Cyclic tests of beam-column joints and coupling beams, and probabilistic fragility of nuclear containments affected by alkali–silica reaction and of tunnels in soil.</p>
@@ -241,6 +238,20 @@
           <button class="more" type="button" data-filter="monitor"></button>
         </div>
       </article>
+    </div>
+  </div>
+</section>
+
+<!-- ── Lab: real prints from the lab's printer (photos from the lab) ── -->
+<section class="band lab" id="lab">
+  <div class="wrap">
+    <div class="head"><h2>Printed in the lab</h2></div>
+    <div class="mosaic">
+      <figure class="m-box"><button class="zoom" type="button" aria-label="Enlarge photo: Printed box, corner detail"><img src="assets/lab/printed-box.jpg" alt="Close-up of a 3D-printed concrete box corner, its stacked layers in sharp relief" width="1800" height="1013" loading="lazy" decoding="async"></button><figcaption>Printed box, corner detail</figcaption></figure>
+      <figure class="m-cyl"><button class="zoom" type="button" aria-label="Enlarge photo: Cylinder under the nozzle"><img src="assets/lab/printed-cylinder.jpg" alt="A printed concrete cylinder under the printer nozzle" width="440" height="708" loading="lazy" decoding="async"></button><figcaption>Cylinder under the nozzle</figcaption></figure>
+      <figure class="m-poly"><button class="zoom" type="button" aria-label="Enlarge photo: Polygonal wall"><img src="assets/lab/printed-polygon.jpg" alt="An irregular polygonal concrete wall printed layer by layer" width="1066" height="440" loading="lazy" decoding="async"></button><figcaption>Polygonal wall</figcaption></figure>
+      <figure class="m-nest"><button class="zoom" type="button" aria-label="Enlarge photo: Nested boxes"><img src="assets/lab/printed-nested.jpg" alt="Two nested printed concrete boxes beside the nozzle" width="584" height="440" loading="lazy" decoding="async"></button><figcaption>Nested boxes</figcaption></figure>
+      <figure class="m-oval"><button class="zoom" type="button" aria-label="Enlarge photo: Racetrack specimen"><img src="assets/lab/printed-oval.jpg" alt="A printed racetrack-shaped concrete specimen" width="731" height="708" loading="lazy" decoding="async"></button><figcaption>Racetrack specimen</figcaption></figure>
     </div>
   </div>
 </section>
@@ -343,10 +354,10 @@
   <div class="wrap">
     <div class="head"><h2>The team</h2></div>
     <div class="roster">
-      <article class="person r-post"><figure><img src="assets/people/chanyoung-kim.jpg" alt="" width="317" height="398" loading="lazy" decoding="async"></figure><div><span class="role">Postdoc</span><h3>Chanyoung Kim</h3><p>Fragility of nuclear reactor containment structures</p></div></article>
+      <article class="person r-post"><figure><img src="assets/people/chanyoung-kim.jpg" alt="" width="720" height="904" loading="lazy" decoding="async"></figure><div><span class="role">Postdoc</span><h3>Chanyoung Kim</h3><p>Fragility of nuclear reactor containment structures</p></div></article>
       <article class="person r-phd"><figure><img src="assets/people/eunsan-cho.jpg" alt="" width="413" height="531" loading="lazy" decoding="async"></figure><div><span class="role">Ph.D. student</span><h3>Eunsan Cho</h3><p>3D-printed concrete and structural materials</p></div></article>
       <article class="person r-phd"><figure><img src="assets/people/geetanjali-chandam.jpg" alt="" width="419" height="560" loading="lazy" decoding="async"></figure><div><span class="role">Ph.D. student</span><h3>Geetanjali Chandam</h3><p>Nondestructive testing, ultrasound and 3D-printed concrete</p></div></article>
-      <article class="person r-phd"><figure><img src="assets/people/jun-kim.jpg" alt="" width="396" height="560" loading="lazy" decoding="async"></figure><div><span class="role">Ph.D. student</span><h3>Jun Kim</h3><p>Slag-based 3D-printed concrete and lunar construction</p></div></article>
+      <article class="person r-phd"><figure><img src="assets/people/jun-kim.jpg" alt="" width="720" height="1018" loading="lazy" decoding="async"></figure><div><span class="role">Ph.D. student</span><h3>Jun Kim</h3><p>Slag-based 3D-printed concrete and lunar construction</p></div></article>
       <article class="person r-ms"><figure><img src="assets/people/saif-ali.jpg" alt="" width="436" height="385" loading="lazy" decoding="async"></figure><div><span class="role">M.S. student</span><h3>Saif Ali</h3><p>Structural performance of 3D-printed concrete</p></div></article>
       <article class="person r-ms"><figure><img src="assets/people/seongsik-yoon.jpg" alt="" width="552" height="525" loading="lazy" decoding="async"></figure><div><span class="role">M.S. student</span><h3>Seongsik Yoon</h3><p>3D-printed concrete</p></div></article>
       <article class="person r-ug"><figure><img src="assets/people/gyuseong-lee.jpg" alt="" width="354" height="472" loading="lazy" decoding="async"></figure><div><span class="role">Undergraduate</span><h3>Gyuseong Lee</h3><p>3D-printed concrete and lunar construction</p></div></article>
@@ -382,7 +393,7 @@
       </li>
       <li>
         <div class="when"><time datetime="2026-03">Mar 2026</time><span class="cat" style="--c:#ffd166">Award</span></div>
-        <div><h3>Gold Prize at the 2025 U Challenge Festival</h3><p>Team Triple_S, Ph.D. student Jun Kim and three undergraduate interns, took gold for their work on materials, construction technologies and structural design for 3D-printed lunar bases.</p></div>
+        <div><h3>Gold Prize at the 2025 U Challenge Festival</h3><p>Team Triple_S, Ph.D. student Jun Kim and three undergraduate interns, took gold for their work on materials, construction technologies and structural design for 3D-printed lunar bases.</p><figure class="pic"><img src="assets/lab/u-challenge-gold.jpg" alt="Three Team Triple_S members at their U Challenge Festival booth with a printed panel, the gold prize sign and a certificate" width="1200" height="1158" loading="lazy" decoding="async" style="object-position: 50% 62%"></figure></div>
         <a class="go" href="https://sssm.unist.ac.kr/category/news/" target="_blank" rel="noopener">Read <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
       </li>
       <li class="big">
@@ -402,7 +413,7 @@
       </li>
       <li>
         <div class="when"><time datetime="2024-10">Oct 2024</time><span class="cat" style="--c:#ffd166">Award</span></div>
-        <div><h3>Outstanding Presentation Paper Award for Eunsan Cho</h3><p>At the conference of the Korea Institute for Structural Maintenance and Inspection.</p></div>
+        <div><h3>Outstanding Presentation Paper Award for Eunsan Cho</h3><p>At the conference of the Korea Institute for Structural Maintenance and Inspection.</p><figure class="pic"><img src="assets/lab/ksmi-award.jpg" alt="Award recipients holding certificates on stage at the conference" width="1100" height="825" loading="lazy" decoding="async" style="object-position: 50% 35%"></figure></div>
         <a class="go" href="https://sssm.unist.ac.kr/category/news/" target="_blank" rel="noopener">Read <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
       </li>
     </ul>
@@ -416,6 +427,7 @@
     <div>
       <h2>Build what comes next with us</h2>
       <p class="lede">For students from civil or architectural engineering, construction materials, or a related field.</p>
+      <figure class="crew"><img src="assets/lab/lab-gathering.jpg" alt="Lab members gathered around a café table with a cake" width="769" height="515" loading="lazy" decoding="async"></figure>
     </div>
     <div>
       <ul><li>M.S. and Ph.D. applicants</li><li>Undergraduate researchers</li><li>Visiting students</li></ul>
@@ -455,14 +467,21 @@
   </div>
 </footer>
 
-<script src="assets/data.js"></script>
-<script src="assets/snow.js"></script>
-<script src="assets/main.js"></script>
-<script src="assets/fx/print.js"></script>
-<script src="assets/fx/moon.js"></script>
-<script src="assets/fx/heal.js"></script>
-<script src="assets/fx/fragility.js"></script>
-<script src="assets/fx/shake.js"></script>
-<script src="assets/fx/wave.js"></script>
+<script src="assets/data.js?v=2"></script>
+<script src="assets/snow.js?v=2"></script>
+<script src="assets/main.js?v=2"></script>
+<script src="assets/fx/print.js?v=2"></script>
+<script src="assets/fx/moon.js?v=2"></script>
+<script src="assets/fx/heal.js?v=2"></script>
+<script src="assets/fx/fragility.js?v=2"></script>
+<script src="assets/fx/shake.js?v=2"></script>
+<script src="assets/fx/wave.js?v=2"></script>
+<script src="assets/vendor/gsap/gsap.min.js?v=2"></script>
+<script src="assets/vendor/gsap/ScrollTrigger.min.js?v=2"></script>
+<script src="assets/vendor/gsap/SplitText.min.js?v=2"></script>
+<script src="assets/motion.js?v=2"></script>
+<script type="module" src="assets/hero3d.js?v=2"></script>
+<script type="module" src="assets/fx/moon3d.js?v=2"></script>
+<script type="module" src="assets/fx/shake3d.js?v=2"></script>
 </body>
 </html>

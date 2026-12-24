@@ -9,6 +9,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var c=document.createElement('canvas');if(c.getContext('webgl2'))document.documentElement.classList.add('webgl');}catch(e){}})();</script>
+<script type="importmap">{"imports":{"three":"./assets/vendor/three/three.module.js","three/addons/":"./assets/vendor/three/addons/"}}</script>
 <style>
   body { background: #0a1622; color: #eef3f7; padding: 32px max(5vw, 20px); }
   .lab { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 28px; max-width: 1240px; margin: 0 auto; }
@@ -23,7 +25,7 @@
   <section data-name="moon"><h2>moon</h2><div class="fx" data-fx="moon" role="group" aria-label="Rotating Moon with a printed habitat"></div></section>
   <section data-name="heal"><h2>heal</h2><div class="fx" data-fx="heal" role="group" aria-label="Self-healing concrete simulation"></div></section>
   <section data-name="fragility"><h2>fragility</h2><div class="fx" data-fx="fragility" role="group" aria-label="Seismic fragility curves"></div></section>
-  <section data-name="shake"><h2>shake</h2><div class="fx" data-fx="shake" role="group" aria-label="Shake table"></div></section>
+  <section data-name="shake"><h2>shake</h2><div class="fx" data-fx="shake" role="group" aria-label="A containment structure and a frame under a synthetic earthquake"></div></section>
   <section data-name="wave"><h2>wave</h2><div class="fx" data-fx="wave" role="group" aria-label="Ultrasonic crack detection"></div></section>
 </div>
 <script>
@@ -36,5 +38,7 @@
 <script src="assets/fx/fragility.js"></script>
 <script src="assets/fx/shake.js"></script>
 <script src="assets/fx/wave.js"></script>
+<script type="module" src="assets/fx/moon3d.js"></script>
+<script type="module" src="assets/fx/shake3d.js"></script>
 </body>
 </html>

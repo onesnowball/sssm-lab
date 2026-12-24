@@ -1,5 +1,6 @@
 /* Moon — a procedural Moon you can spin; a 3D-printed habitat dome prints itself
-   whenever its site turns into sunlight. Mounts on every [data-fx="moon"].
+   whenever its site turns into sunlight. The 2D fallback for moon3d.js: mounts on every
+   [data-fx="moon"] when WebGL2 is missing, otherwise only via FX2D.moon(el).
    Plain canvas 2D, no dependencies. The sphere is shaded per pixel from a
    seeded equirectangular height/albedo texture (built once, in slices). */
 (() => {
@@ -1192,7 +1193,20 @@
     layout();
   }
 
-  const init = () => document.querySelectorAll('[data-fx="moon"]').forEach(mount);
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  // With WebGL2 the three.js version (moon3d.js) takes the figure and only calls this one
+  // if three.js, the GL context or its textures fail. Without WebGL2 this mounts at once.
+  window.FX2D = window.FX2D || {};
+  window.FX2D.moon = mount;
+  const webgl = document.documentElement.classList.contains('webgl');
+  const all = () => document.querySelectorAll('[data-fx="moon"]');
+  if (!webgl) {
+    const init = () => all().forEach(mount);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+  } else {
+    // safety net: if the module never ran (blocked or failed to load), mount the 2D Moon
+    const net = () => setTimeout(() => all().forEach((el) => { if (!el.__fxMoon3d) mount(el); }), 1500);
+    if (document.readyState === 'complete') net();
+    else window.addEventListener('load', net);
+  }
 })();
