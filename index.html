@@ -1,0 +1,468 @@
+<!doctype html>
+<!-- Made for Dad, Christmas 2026. Love, James. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SSSM Lab · Myoungsu Shin · UNIST</title>
+<meta name="description" content="Sustainable Structural Systems & Materials Lab at UNIST, led by Prof. Myoungsu Shin: 3D concrete printing, lunar construction, low-carbon and self-healing cement composites, AI for seismic safety, and ultrasonic and vision-based structural monitoring.">
+<meta name="theme-color" content="#0a1622">
+<meta property="og:title" content="SSSM Lab · UNIST">
+<meta property="og:description" content="Smarter, safer and more sustainable structures and materials. Prof. Myoungsu Shin's lab at UNIST, Ulsan.">
+<meta property="og:type" content="website">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@600&text=%EC%8B%A0%EB%AA%85%EC%88%98%EA%B5%90%EC%97%B0%EA%B5%AC%EC%8B%A4&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav" id="nav">
+  <a class="brand" href="#top" aria-label="SSSM Lab, home">
+    <svg viewBox="0 0 34 34" aria-hidden="true"><rect x="3" y="24" width="28" height="7" rx="3.5" fill="#cfc8bb"/><rect x="6.5" y="15.5" width="21" height="7" rx="3.5" fill="#cfc8bb"/><rect x="10.5" y="7" width="13" height="7" rx="3.5" fill="#d43126"/></svg>
+    <span><b>SSSM Lab</b><small>UNIST · Ulsan</small></span>
+  </a>
+  <nav aria-label="Primary">
+  <ul class="links" id="links">
+    <li><a href="#research">Research</a></li>
+    <li><a href="#professor">Professor</a></li>
+    <li><a href="#publications">Publications</a></li>
+    <li><a href="#people">People</a></li>
+    <li><a href="#news">News</a></li>
+    <li><a href="#join">Join</a></li>
+  </ul>
+  </nav>
+  <button class="icon-btn" type="button" data-snow-toggle aria-pressed="true" aria-label="Snowfall">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9.5 3.5 12 6l2.5-2.5M9.5 20.5 12 18l2.5 2.5M3.6 10.4 6.8 9.6 6 6.4M17.2 17.6 18 14.4l3.2.8M3.6 13.6l3.2.8-.8 3.2M18 6.4l-.8 3.2 3.2.8"/><path class="slash" d="M4 20 20 4" stroke-width="2"/></svg>
+  </button>
+  <button class="icon-btn menu-btn" type="button" id="menuBtn" aria-expanded="false" aria-controls="links" aria-label="Menu">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+  </button>
+</header>
+
+<main id="main">
+
+<!-- ── Hero: a dome being printed on a snowy night in Ulsan ── -->
+<section class="hero" id="top">
+  <svg class="scene" viewBox="0 0 1600 1000" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0a1622"/><stop offset=".5" stop-color="#13283b"/><stop offset=".8" stop-color="#22405a"/><stop offset="1" stop-color="#2d4c68"/></linearGradient>
+      <radialGradient id="glow"><stop offset="0" stop-color="#d6e2ee" stop-opacity=".3"/><stop offset=".4" stop-color="#d6e2ee" stop-opacity=".08"/><stop offset="1" stop-color="#d6e2ee" stop-opacity="0"/></radialGradient>
+      <radialGradient id="moon" cx=".64" cy=".36" r=".78"><stop offset="0" stop-color="#fffdf6"/><stop offset=".6" stop-color="#ebe7da"/><stop offset="1" stop-color="#cbc5b5"/></radialGradient>
+      <linearGradient id="field" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#97acbe"/><stop offset=".35" stop-color="#c3d1dc"/><stop offset="1" stop-color="#e8eff4"/></linearGradient>
+      <linearGradient id="drift" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f5f9fb"/><stop offset="1" stop-color="#d9e3eb"/></linearGradient>
+      <linearGradient id="topFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0a1622"/><stop offset=".5" stop-color="#0a1622"/><stop offset="1" stop-color="#0a1622" stop-opacity="0"/></linearGradient>
+      <linearGradient id="toWhite" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/></linearGradient>
+      <linearGradient id="layer" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#525a63"/><stop offset=".3" stop-color="#7a7c7d"/><stop offset=".62" stop-color="#b8b2a6"/><stop offset=".8" stop-color="#ddd7ca"/><stop offset=".93" stop-color="#e8e2d5"/><stop offset="1" stop-color="#a7a195"/></linearGradient>
+      <linearGradient id="cone" gradientUnits="userSpaceOnUse" x1="1530" y1="478" x2="1300" y2="884"><stop offset="0" stop-color="#eaf1f7" stop-opacity=".22"/><stop offset="1" stop-color="#eaf1f7" stop-opacity="0"/></linearGradient>
+      <radialGradient id="bead"><stop offset="0" stop-color="#fff3e2" stop-opacity=".95"/><stop offset="1" stop-color="#fff3e2" stop-opacity="0"/></radialGradient>
+    </defs>
+
+    <rect width="1600" height="1000" fill="url(#sky)"/>
+    <rect width="1600" height="320" fill="url(#topFade)"/>
+    <g class="px" data-d=".12">
+    <g id="stars"></g>
+
+    <circle cx="1420" cy="262" r="330" fill="url(#glow)"/>
+    <circle cx="1420" cy="262" r="84" fill="url(#moon)"/>
+    <g fill="#c9c3b3" opacity=".55"><circle cx="1396" cy="246" r="13"/><circle cx="1438" cy="288" r="9"/><circle cx="1447" cy="238" r="6"/><circle cx="1404" cy="292" r="5"/><circle cx="1373" cy="276" r="4"/></g>
+    </g>
+
+    <!-- far ridge, snow caps lit from the moon side -->
+    <g class="px" data-d=".25">
+    <path fill="#233d55" d="M-80 690 L0 690 L90 655 Q120 640 150 652 L250 620 Q280 606 310 622 L420 668 L540 600 Q565 588 590 602 L720 660 L850 615 Q875 604 900 617 L1010 664 L1120 628 Q1150 616 1180 630 L1300 672 L1420 622 Q1450 610 1480 624 L1600 660 L1680 660 V1000 H-80 Z"/>
+    <g fill="#7290a9" opacity=".5">
+      <path d="M262 614 Q280 606 310 622 L300 628 L288 623 L276 630 Z"/>
+      <path d="M548 596 Q565 588 590 602 L580 609 L568 604 L557 611 Z"/>
+      <path d="M858 610 Q875 604 900 617 L890 623 L878 618 L867 625 Z"/>
+      <path d="M1132 623 Q1150 616 1180 630 L1170 636 L1157 631 L1145 637 Z"/>
+      <path d="M1432 617 Q1450 610 1480 624 L1470 630 L1457 625 L1445 631 Z"/>
+    </g>
+    </g>
+    <g class="px" data-d=".4">
+    <path fill="#182e43" d="M-80 760 L0 760 C180 728 340 748 500 736 C680 722 840 752 1020 740 C1200 728 1390 752 1600 734 L1680 734 V1000 H-80 Z"/>
+
+    <!-- Ulsan's shipyard cranes on the horizon -->
+    <g fill="#10223a">
+      <path d="M196 752 L207 752 L223 640 L214 640 Z M402 752 L413 752 L401 640 L392 640 Z"/>
+      <rect x="170" y="626" width="262" height="16"/>
+      <rect x="280" y="615" width="34" height="12"/>
+      <rect x="296" y="642" width="2" height="54"/>
+      <rect x="291" y="696" width="12" height="7"/>
+      <rect x="556" y="660" width="8" height="84"/>
+      <rect x="498" y="652" width="154" height="6"/>
+      <rect x="498" y="658" width="20" height="12"/>
+      <rect x="556" y="642" width="8" height="12"/>
+    </g>
+    <circle class="blink" cx="172" cy="623" r="3.2" fill="#ff5545"/>
+    <circle class="blink" cx="430" cy="623" r="3.2" fill="#ff5545" style="animation-delay:-1.2s"/>
+    <circle class="blink" cx="650" cy="650" r="2.8" fill="#ff5545" style="animation-delay:-.6s"/>
+    <g id="lights" fill="#dbe7f0"></g>
+    </g>
+
+    <path fill="url(#field)" d="M0 815 C240 796 500 812 760 804 C1000 796 1250 816 1600 800 V1000 H0 Z"/>
+    <path fill="none" stroke="#eef4f8" stroke-opacity=".55" stroke-width="2" d="M0 815 C240 796 500 812 760 804 C1000 796 1250 816 1600 800"/>
+
+    <g class="px" data-d=".6">
+    <!-- work light, cast shadow -->
+    <polygon points="1530,478 1140,886 1450,886" fill="url(#cone)"/>
+    <path fill="#2a4258" opacity=".35" d="M1480 884 C1380 906 1100 916 840 898 C960 884 1080 878 1110 880 Z"/>
+    <ellipse cx="1290" cy="885" rx="214" ry="9" fill="#1c2f42" opacity=".45"/>
+
+    <!-- gantry printer -->
+    <g>
+      <path d="M1040 820 L1000 884 M1540 820 L1580 884" stroke="#1f2f3d" stroke-width="6"/>
+      <rect x="1031" y="468" width="18" height="416" fill="#1f2f3d"/><rect x="1045" y="468" width="4" height="416" fill="#7d95a9"/>
+      <rect x="1531" y="468" width="18" height="416" fill="#1f2f3d"/><rect x="1545" y="468" width="4" height="416" fill="#7d95a9"/>
+      <rect x="992" y="880" width="96" height="10" rx="2" fill="#16232e"/><rect x="1492" y="880" width="96" height="10" rx="2" fill="#16232e"/>
+      <rect x="1016" y="452" width="548" height="22" rx="3" fill="#263646"/>
+      <rect x="1016" y="471" width="548" height="3" fill="#16222d"/>
+      <path d="M1016 462 H1564" stroke="#3a4d5e" stroke-width="1.5"/>
+      <rect x="1018" y="447" width="544" height="6" rx="3" fill="#eef4f8"/>
+    </g>
+
+    <g id="dome"></g>
+
+    <g class="carriage">
+      <rect x="1262" y="440" width="56" height="40" rx="5" fill="#33485c"/>
+      <rect x="1311" y="442" width="5" height="36" fill="#8aa3b8" opacity=".85"/>
+      <rect x="1264" y="436" width="52" height="5" rx="2.5" fill="#eef4f8"/>
+      <circle class="blink" cx="1276" cy="455" r="3.6" fill="#ff4a3a"/>
+      <rect x="1284" y="480" width="12" height="100" fill="#41566a"/>
+      <rect x="1292" y="480" width="4" height="100" fill="#8fa7bb"/>
+      <path d="M1283 580 H1297 L1293 592 H1287 Z" fill="#2c3d4d"/>
+      <circle cx="1290" cy="597" r="18" fill="url(#bead)" opacity=".55"/>
+      <ellipse cx="1290" cy="596" rx="5" ry="3" fill="#efe8da"/>
+    </g>
+
+    </g>
+    <!-- foreground drifts -->
+    <g class="px" data-d="1">
+    <path fill="url(#drift)" d="M-80 1000 V914 L0 912 C120 892 260 900 380 926 C470 946 540 972 600 1000 Z"/>
+    <path fill="#c6d4df" opacity=".75" d="M-80 1000 V953 L0 952 C150 942 300 958 420 1000 Z"/>
+    <path fill="url(#drift)" d="M1680 1000 V938 L1600 936 C1520 924 1430 944 1360 1000 Z"/>
+    </g>
+    <rect class="fade" y="920" width="1600" height="80" fill="url(#toWhite)"/>
+  </svg>
+  <canvas class="snow" data-density="1.1" aria-hidden="true"></canvas>
+
+  <div class="wrap hero-main">
+    <div class="copy">
+      <p class="kicker"><span>Prof. Myoungsu Shin</span><i></i><span class="kr" lang="ko">신명수 교수 연구실</span><i></i><span>UNIST, Ulsan</span></p>
+      <h1><span><span>Sustainable</span></span><span><span>Structural Systems</span></span><span><span>&amp; Materials Lab</span></span></h1>
+      <p class="lead">We print concrete layer by layer, design cement composites that heal and heat themselves, teach machines to judge seismic safety, and work out how to build on the Moon.</p>
+      <div class="cta">
+        <a class="btn" href="#research">Explore the research <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="btn ghost" href="#join">Join the lab</a>
+      </div>
+    </div>
+  </div>
+  <div class="wrap hero-stats">
+    <div class="copy">
+      <dl class="figures">
+        <div><dt>citations</dt><dd>5,162</dd></div>
+        <div><dt>h-index</dt><dd>40</dd></div>
+        <div><dt>journal papers</dt><dd>110<em>+</em></dd></div>
+        <div><dt>at UNIST since</dt><dd>2010</dd></div>
+      </dl>
+      <p class="source">Citations and h-index from Google Scholar, December 2026.</p>
+    </div>
+  </div>
+</section>
+
+<div class="ribbon" aria-hidden="true">
+  <div class="track">
+    <ul><li>3D concrete printing</li><li>Lunar construction</li><li>Self-healing cement composites</li><li>Self-heating cement composites</li><li>Seismic fragility</li><li>Machine learning</li><li>Ultrasonic testing</li><li>Computer vision</li><li>Low-carbon binders</li><li>Nuclear containment structures</li></ul>
+    <ul><li>3D concrete printing</li><li>Lunar construction</li><li>Self-healing cement composites</li><li>Self-heating cement composites</li><li>Seismic fragility</li><li>Machine learning</li><li>Ultrasonic testing</li><li>Computer vision</li><li>Low-carbon binders</li><li>Nuclear containment structures</li></ul>
+  </div>
+</div>
+
+<!-- ── Research ── -->
+<section class="band research" id="research">
+  <div class="wrap">
+    <div class="head">
+      <h2>Intelligent, resilient and sustainable approaches to the built environment</h2>
+    </div>
+    <div class="themes">
+      <article class="theme" data-tag="print">
+        <div class="fx" data-fx="print" role="group" aria-label="Interactive: 3D concrete printing speed and buildability"></div>
+        <div class="tx">
+          <h3>3D concrete printing</h3>
+          <p>Fibers, binders and admixtures tuned for printability and early strength, with interlayer bond, fracture and buildability tested in the lab and simulated with finite elements.</p>
+          <ul class="tags"><li>Rheology</li><li>Interlayer bond</li><li>Buildability</li><li>FE simulation</li></ul>
+          <button class="more" type="button" data-filter="print"></button>
+        </div>
+      </article>
+      <article class="theme" data-tag="lunar">
+        <div class="fx" data-fx="moon" role="group" aria-label="Interactive: the Moon with a 3D-printed habitat"></div>
+        <div class="tx">
+          <h3>Building on the Moon</h3>
+          <p>Concrete activated with calcium oxide that hardens at ambient temperature without external heating and can be 3D printed. Fibers known to occur in lunar regolith are under study as reinforcement.</p>
+          <ul class="tags"><li>Lunar regolith</li><li>CaO activation</li><li>3D printing</li></ul>
+          <span class="more quiet">Ongoing research</span>
+        </div>
+      </article>
+      <article class="theme" data-tag="materials">
+        <div class="fx" data-fx="heal" role="group" aria-label="Interactive: a self-healing cement composite"></div>
+        <div class="tx">
+          <h3>Low-carbon and smart cement composites</h3>
+          <p>Cement-free slag binders, recycled aggregates and industrial by-products, plus composites that heal their own cracks, cure from the inside with plant microfibers, or heat themselves.</p>
+          <ul class="tags"><li>Self-healing</li><li>Self-heating</li><li>Cellulose microfibers</li><li>GGBFS</li></ul>
+          <button class="more" type="button" data-filter="materials"></button>
+        </div>
+      </article>
+      <article class="theme" data-tag="ai">
+        <div class="fx" data-fx="fragility" role="group" aria-label="Interactive: seismic fragility curves and building response"></div>
+        <div class="tx">
+          <h3>AI for seismic performance</h3>
+          <p>Machine-learning models that predict drift, damage states and fragility of steel frames, reinforced concrete walls and seismic isolation systems, so seismic performance can be assessed rapidly.</p>
+          <ul class="tags"><li>XGBoost</li><li>Deep neural networks</li><li>Damage states</li></ul>
+          <button class="more" type="button" data-filter="ai"></button>
+        </div>
+      </article>
+      <article class="theme" data-tag="quake">
+        <div class="fx" data-fx="shake" role="group" aria-label="Interactive: a shake table with a containment structure and a frame"></div>
+        <div class="tx">
+          <h3>Earthquake engineering and fragility</h3>
+          <p>Cyclic tests of beam-column joints and coupling beams, and probabilistic fragility of nuclear containments affected by alkali–silica reaction and of tunnels in soil.</p>
+          <ul class="tags"><li>Nuclear containment</li><li>RC joints</li><li>Multiple-stripe analysis</li></ul>
+          <button class="more" type="button" data-filter="quake"></button>
+        </div>
+      </article>
+      <article class="theme" data-tag="monitor">
+        <div class="fx" data-fx="wave" role="group" aria-label="Interactive: ultrasonic crack detection"></div>
+        <div class="tx">
+          <h3>Ultrasonic and vision-based monitoring</h3>
+          <p>Diffuse and guided ultrasonic waves, interferometry and computer vision that find cracks, track self-healing and judge when printed concrete is ready for the next layer.</p>
+          <ul class="tags"><li>Diffuse ultrasound</li><li>Crack detection</li><li>UAV imaging</li></ul>
+          <button class="more" type="button" data-filter="monitor"></button>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ── Professor ── -->
+<section class="band pi" id="professor">
+  <canvas class="snow" data-density=".55" aria-hidden="true"></canvas>
+  <div class="wrap">
+    <div class="grid">
+      <figure class="portrait">
+        <div class="ph"><img src="assets/people/myoungsu-shin.jpg" alt="Portrait of Professor Myoungsu Shin" width="806" height="1100" loading="lazy" decoding="async"></div>
+      </figure>
+
+      <div>
+        <h2>Myoungsu (James) Shin, Ph.D., P.E.<span class="kr" lang="ko">신명수</span></h2>
+        <ul class="roles">
+          <li>Dean, Office of Academic Affairs, UNIST</li>
+          <li>Director, Advanced Urban Infrastructure Research Center</li>
+          <li>Member, National Academy of Engineering of Korea</li>
+        </ul>
+        <div class="bio">
+          <p>Myoungsu Shin has spent more than two decades making structures tougher, smarter and greener. He studied at Seoul National University, earned his Ph.D. at the University of Illinois at Urbana-Champaign, taught at Morehead State University in Kentucky, and then worked as a project engineer in New York City, including on the MiMA tower on West 42nd Street.</p>
+          <p>Since joining UNIST in 2010 he has published more than 110 journal papers, led the department as its head, and directed the East Asia Earthquake Research Center. His group now brings AI, materials science, structural design, simulation and nondestructive testing to bear on one question: how to build structures that last.</p>
+        </div>
+        <div class="profiles">
+          <a href="https://scholar.google.com/citations?user=IT2zRS4AAAAJ" target="_blank" rel="noopener">Google Scholar</a>
+          <a href="https://orcid.org/0000-0001-6749-8294" target="_blank" rel="noopener">ORCID</a>
+          <a href="https://www.scopus.com/authid/detail.uri?authorId=7401537676" target="_blank" rel="noopener">Scopus</a>
+          <a href="mailto:msshin@unist.ac.kr">msshin@unist.ac.kr</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="cv">
+      <div>
+        <h3>Path</h3>
+        <ol class="steps">
+          <li><b>1994</b><span>B.S., Seoul National University</span></li>
+          <li><b>1994–1996</b><span>Officer, Republic of Korea Army</span></li>
+          <li><b>1998</b><span>M.S., Seoul National University</span></li>
+          <li class="key"><b>2004</b><span>Ph.D., University of Illinois at Urbana-Champaign</span></li>
+          <li><b>2004–2006</b><span>Assistant Professor, Morehead State University, Kentucky</span></li>
+          <li><b>2006–2010</b><span>Project Engineer, Rosenwasser Grossman Consulting Engineers, New York</span></li>
+          <li><b>2008</b><span>Registered Professional Engineer, Michigan</span></li>
+          <li class="key"><b>2010</b><span>Joins UNIST: assistant, associate, then full professor</span></li>
+          <li><b>2023–2024</b><span>Adjunct Professor, University of Illinois at Urbana-Champaign</span></li>
+        </ol>
+      </div>
+      <div>
+        <h3>Honors</h3>
+        <ul class="list">
+          <li><b>2025</b><span>Academic Award, Korea Institute for Structural Maintenance and Inspection</span></li>
+          <li><b>2024</b><span>Technology Award, Earthquake Engineering Society of Korea</span></li>
+          <li><b>2023</b><span>Minister's Commendation, Ministry of Land, Infrastructure and Transport</span></li>
+          <li><b>2020</b><span>LH Special Award, Korea Institute for Structural Maintenance and Inspection</span></li>
+          <li><b>2016</b><span>International Activities Award, Korea Concrete Institute</span></li>
+          <li><b>2015–</b><span>Best Paper Awards from several Korean institutes</span></li>
+          <li><b>2014</b><span>Excellent Achievement Award, UNIST</span></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Service</h3>
+        <ul class="list">
+          <li><b>2023–</b><span>Editor-in-Chief, Journal of Structural Integrity and Maintenance</span></li>
+          <li><b>2019–</b><span>Associate Editor, Journal of Building Engineering</span></li>
+          <li><b>2022–</b><span>Editorial Board, Journal of Infrastructure Intelligence and Resilience</span></li>
+          <li><b>2025–</b><span>Vice President, Earthquake Engineering Society of Korea</span></li>
+          <li><b>2023–</b><span>Vice President, Korea Institute for Structural Maintenance and Inspection</span></li>
+          <li><b>2018–</b><span>Organizer and chair, ZHITU Symposium: Zhejiang, UNIST, Tokyo, Hong Kong</span></li>
+          <li><b>2019–2020</b><span>Editor-in-Chief, Journal of Asian Concrete Federation</span></li>
+          <li><b>Also</b><span>Chair, International Affairs Committee, Korea Concrete Institute; voting member, ACI Committees 17, 352, 374 and 421; advisor to the Ministry of Land, Infrastructure and Transport</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ── Publications ── -->
+<section class="band" id="publications">
+  <div class="wrap">
+    <div class="head"><h2>Selected publications</h2></div>
+    <div class="pubs-tools">
+      <div class="chips" id="chips" role="group" aria-label="Filter by theme"></div>
+      <label class="search" for="pubSearch">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="m14 14 4 4"/></svg>
+        <input id="pubSearch" type="search" placeholder="Search papers" autocomplete="off" aria-label="Search publications">
+      </label>
+    </div>
+    <p class="sr-only" id="pubStatus" role="status"></p>
+    <div id="publist"></div>
+    <div class="pubs-foot">
+      <span><span class="hc">Highly cited</span> marks papers cited more than about 100 times.</span>
+      <a href="https://scholar.google.com/citations?user=IT2zRS4AAAAJ" target="_blank" rel="noopener">Full list on Google Scholar</a>
+    </div>
+  </div>
+</section>
+
+<!-- ── People ── -->
+<section class="band people" id="people">
+  <div class="wrap">
+    <div class="head"><h2>The team</h2></div>
+    <div class="roster">
+      <article class="person r-post"><figure><img src="assets/people/chanyoung-kim.jpg" alt="" width="317" height="398" loading="lazy" decoding="async"></figure><div><span class="role">Postdoc</span><h3>Chanyoung Kim</h3><p>Fragility of nuclear reactor containment structures</p></div></article>
+      <article class="person r-phd"><figure><img src="assets/people/eunsan-cho.jpg" alt="" width="413" height="531" loading="lazy" decoding="async"></figure><div><span class="role">Ph.D. student</span><h3>Eunsan Cho</h3><p>3D-printed concrete and structural materials</p></div></article>
+      <article class="person r-phd"><figure><img src="assets/people/geetanjali-chandam.jpg" alt="" width="419" height="560" loading="lazy" decoding="async"></figure><div><span class="role">Ph.D. student</span><h3>Geetanjali Chandam</h3><p>Nondestructive testing, ultrasound and 3D-printed concrete</p></div></article>
+      <article class="person r-phd"><figure><img src="assets/people/jun-kim.jpg" alt="" width="396" height="560" loading="lazy" decoding="async"></figure><div><span class="role">Ph.D. student</span><h3>Jun Kim</h3><p>Slag-based 3D-printed concrete and lunar construction</p></div></article>
+      <article class="person r-ms"><figure><img src="assets/people/saif-ali.jpg" alt="" width="436" height="385" loading="lazy" decoding="async"></figure><div><span class="role">M.S. student</span><h3>Saif Ali</h3><p>Structural performance of 3D-printed concrete</p></div></article>
+      <article class="person r-ms"><figure><img src="assets/people/seongsik-yoon.jpg" alt="" width="552" height="525" loading="lazy" decoding="async"></figure><div><span class="role">M.S. student</span><h3>Seongsik Yoon</h3><p>3D-printed concrete</p></div></article>
+      <article class="person r-ug"><figure><img src="assets/people/gyuseong-lee.jpg" alt="" width="354" height="472" loading="lazy" decoding="async"></figure><div><span class="role">Undergraduate</span><h3>Gyuseong Lee</h3><p>3D-printed concrete and lunar construction</p></div></article>
+      <article class="person r-ug"><figure><img src="assets/people/sunho-shin.jpg" alt="" width="435" height="560" loading="lazy" decoding="async"></figure><div><span class="role">Undergraduate</span><h3>Sunho Shin</h3><p>3D-printed concrete and lunar construction</p></div></article>
+    </div>
+    <div class="alumni">
+      <h3>Alumni</h3>
+      <ul>
+        <li><img src="assets/people/eunjong-ahn.jpg" alt="" width="56" height="56" loading="lazy" decoding="async"><div><b>Eunjong Ahn</b><span>Assistant Professor, Jeju National University</span></div><i>Ph.D. 2021</i></li>
+        <li><img src="assets/people/hoang-dac-nguyen.jpg" alt="" width="56" height="56" loading="lazy" decoding="async"><div><b>Hoang Dac Nguyen</b><span>Postdoctoral researcher, University of Alberta</span></div><i>Ph.D. 2021</i></li>
+        <li><img src="assets/people/seung-pil-kim.jpg" alt="" width="56" height="56" loading="lazy" decoding="async"><div><b>Seung Pil Kim</b><span>Senior Researcher, Korea Institute of Nuclear Safety</span></div><i>Ph.D. 2020</i></li>
+        <li><img src="assets/people/hyunjun-kim.jpg" alt="" width="56" height="56" loading="lazy" decoding="async"><div><b>Hyunjun Kim</b><span>Assistant Professor, Seoul National University of Science and Technology</span></div><i>Ph.D. 2019</i></li>
+        <li><img src="assets/people/seongwoo-gwon.jpg" alt="" width="56" height="56" loading="lazy" decoding="async"><div><b>Seongwoo Gwon</b><span>Assistant Professor, Hankyong National University</span></div><i>Ph.D. 2018</i></li>
+        <li><img src="assets/people/mukhammed-rais.jpg" alt="" width="56" height="56" loading="lazy" decoding="async"><div><b>Mukhammed Rais</b><span>Numerical modeling of 3D-printed concrete</span></div><i>M.S. 2026</i></li>
+        <li><img src="assets/people/thanh-vuc-du.jpg" alt="" width="56" height="56" loading="lazy" decoding="async"><div><b>Thanh Vuc Du</b><span>Data Scientist, Minglo</span></div><i>M.S. 2022</i></li>
+        <li><span class="ini" style="--c:#b9a8ff" aria-hidden="true">YH</span><div><b>Yudnina Nikmatul Hanifah</b><span>Seismic fragility of RC tunnels</span></div><i>M.S. 2021</i></li>
+        <li><img src="assets/people/seongho-han.jpg" alt="" width="56" height="56" loading="lazy" decoding="async"><div><b>Seongho Han</b><span>Assistant Research Professor, Missouri S&amp;T</span></div><i>M.S. 2018</i></li>
+        <li><span class="ini" style="--c:#3ddc97" aria-hidden="true">JL</span><div><b>Jin Hyun Lee</b><span>Samsung C&amp;T</span></div><i>M.S. 2018</i></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ── News ── -->
+<section class="band news" id="news">
+  <div class="wrap">
+    <div class="head"><h2>News</h2></div>
+    <ul class="news-list">
+      <li class="big">
+        <div class="when"><time datetime="2026-11">Nov 2026</time><span class="cat" style="--c:#2ee6d6">Research</span></div>
+        <div><h3>Ultrasound tells a printer when fresh concrete can take the next layer</h3><p>The team developed a one-sided ultrasonic method, two sensors on an acrylic plate, whose signal closely tracks the green strength of freshly printed concrete: a nondestructive check before the next layer goes on. Published in Cement and Concrete Composites with support from the Ministry of Science and ICT and the National Research Foundation of Korea.</p></div>
+        <a class="go" href="https://3dprinting.com/news/unist-uses-ultrasound-to-tell-when-3d-printed-concrete-can-take-the-next-layer/" target="_blank" rel="noopener">Read <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
+      </li>
+      <li>
+        <div class="when"><time datetime="2026-03">Mar 2026</time><span class="cat" style="--c:#ffd166">Award</span></div>
+        <div><h3>Gold Prize at the 2025 U Challenge Festival</h3><p>Team Triple_S, Ph.D. student Jun Kim and three undergraduate interns, took gold for their work on materials, construction technologies and structural design for 3D-printed lunar bases.</p></div>
+        <a class="go" href="https://sssm.unist.ac.kr/category/news/" target="_blank" rel="noopener">Read <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
+      </li>
+      <li class="big">
+        <div class="when"><time datetime="2026-01">Jan 2026</time><span class="cat" style="--c:#b9a8ff">Honor</span></div>
+        <div><h3>Prof. Shin elected to the National Academy of Engineering of Korea</h3><p>One of four UNIST professors elected this year, recognized for sustainable construction technology and earthquake engineering, including AI-based seismic design, low-carbon high-performance materials and 3D-printing-based smart construction.</p></div>
+        <a class="go" href="https://www.unist.ac.kr/unist/center/community-en.do?mode=view&amp;articleNo=234347&amp;article.offset=0&amp;articleLimit=9" target="_blank" rel="noopener">Read <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
+      </li>
+      <li>
+        <div class="when"><time datetime="2025-11">Nov 2025</time><span class="cat" style="--c:#4da3ff">Paper</span></div>
+        <div><h3>How accelerators change printable cement composites</h3><p>Eunsan Cho, Seongwoo Gwon, Soowon Cha and Prof. Shin report in the Journal of Building Engineering on accelerators and the rheology of cellulose-microfiber composites for 3D printing.</p></div>
+        <a class="go" href="https://doi.org/10.1016/j.jobe.2025.112538" target="_blank" rel="noopener">Paper <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
+      </li>
+      <li>
+        <div class="when"><time datetime="2025-07">Jul 2025</time><span class="cat" style="--c:#3ddc97">Event</span></div>
+        <div><h3>5th ZHITU Conference in Hong Kong</h3><p>Held 21–22 July 2025 and co-organized by Zhejiang University, the University of Illinois, Hong Kong Polytechnic University, the University of Tokyo and UNIST.</p></div>
+        <a class="go" href="https://sssm.unist.ac.kr/category/news/" target="_blank" rel="noopener">Read <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
+      </li>
+      <li>
+        <div class="when"><time datetime="2024-10">Oct 2024</time><span class="cat" style="--c:#ffd166">Award</span></div>
+        <div><h3>Outstanding Presentation Paper Award for Eunsan Cho</h3><p>At the conference of the Korea Institute for Structural Maintenance and Inspection.</p></div>
+        <a class="go" href="https://sssm.unist.ac.kr/category/news/" target="_blank" rel="noopener">Read <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<!-- ── Join ── -->
+<section class="band join" id="join">
+  <svg class="stack" viewBox="0 0 400 300" aria-hidden="true"><g fill="#fff"><rect x="0" y="240" width="400" height="56" rx="28"/><rect x="30" y="176" width="340" height="56" rx="28"/><rect x="70" y="112" width="260" height="56" rx="28"/><rect x="120" y="48" width="160" height="56" rx="28"/></g></svg>
+  <div class="wrap grid">
+    <div>
+      <h2>Build what comes next with us</h2>
+      <p class="lede">For students from civil or architectural engineering, construction materials, or a related field.</p>
+    </div>
+    <div>
+      <ul><li>M.S. and Ph.D. applicants</li><li>Undergraduate researchers</li><li>Visiting students</li></ul>
+      <a class="btn white" href="mailto:msshin@unist.ac.kr?subject=Prospective%20student%20%E2%80%93%20SSSM%20Lab">Email Prof. Shin <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<!-- ── Footer / contact ── -->
+<footer class="foot" id="contact">
+  <canvas class="snow" data-density=".8" aria-hidden="true"></canvas>
+  <div class="wrap">
+    <div class="grid">
+      <div>
+        <h2>Visit the lab</h2>
+        <a class="mail" href="mailto:msshin@unist.ac.kr">msshin@unist.ac.kr</a>
+      </div>
+      <div>
+        <h3>Address</h3>
+        <address>Rm. 902-1, Bldg. 110<br>UNIST, 50 UNIST-gil<br>Ulsan 44919, Republic of Korea<br><a href="https://www.google.com/maps/search/?api=1&amp;query=UNIST%20Building%20110%2C%2050%20UNIST-gil%2C%20Ulsan" target="_blank" rel="noopener">Open in Maps</a></address>
+      </div>
+      <div>
+        <h3>Contact</h3>
+        <ul><li><a href="tel:+82522172877">+82-52-217-2877</a></li><li><a href="mailto:msshin@unist.ac.kr">Email</a></li><li><a href="https://scholar.google.com/citations?user=IT2zRS4AAAAJ" target="_blank" rel="noopener">Google Scholar</a></li></ul>
+      </div>
+      <div>
+        <h3>UNIST</h3>
+        <ul><li><a href="https://www.unist.ac.kr" target="_blank" rel="noopener">University</a></li><li><a href="https://uee.unist.ac.kr" target="_blank" rel="noopener">Department</a></li><li><a href="#top">Back to top</a></li></ul>
+      </div>
+    </div>
+    <div class="legal">
+      <span>© <span id="yr">2026</span> Sustainable Structural Systems &amp; Materials Lab, UNIST</span>
+      <button type="button" data-snow-toggle data-label>Stop the snow</button>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/data.js"></script>
+<script src="assets/snow.js"></script>
+<script src="assets/main.js"></script>
+<script src="assets/fx/print.js"></script>
+<script src="assets/fx/moon.js"></script>
+<script src="assets/fx/heal.js"></script>
+<script src="assets/fx/fragility.js"></script>
+<script src="assets/fx/shake.js"></script>
+<script src="assets/fx/wave.js"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FX lab · SSSM</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  body { background: #0a1622; color: #eef3f7; padding: 32px max(5vw, 20px); }
+  .lab { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 28px; max-width: 1240px; margin: 0 auto; }
+  .lab h2 { font-size: 18px; margin: 0 0 10px; color: #a9bccb; }
+  body.only .lab { grid-template-columns: minmax(0, 720px); justify-content: center; }
+</style>
+</head>
+<body>
+<!-- Test bench for the interactive figures. Not linked from the site. ?only=print shows one. -->
+<div class="lab">
+  <section data-name="print"><h2>print</h2><div class="fx" data-fx="print" role="group" aria-label="3D concrete printing simulation"></div></section>
+  <section data-name="moon"><h2>moon</h2><div class="fx" data-fx="moon" role="group" aria-label="Rotating Moon with a printed habitat"></div></section>
+  <section data-name="heal"><h2>heal</h2><div class="fx" data-fx="heal" role="group" aria-label="Self-healing concrete simulation"></div></section>
+  <section data-name="fragility"><h2>fragility</h2><div class="fx" data-fx="fragility" role="group" aria-label="Seismic fragility curves"></div></section>
+  <section data-name="shake"><h2>shake</h2><div class="fx" data-fx="shake" role="group" aria-label="Shake table"></div></section>
+  <section data-name="wave"><h2>wave</h2><div class="fx" data-fx="wave" role="group" aria-label="Ultrasonic crack detection"></div></section>
+</div>
+<script>
+  { const only = new URLSearchParams(location.search).get('only');
+    if (only) { document.body.classList.add('only'); document.querySelectorAll('.lab > section').forEach((s) => { if (s.dataset.name !== only) s.remove(); }); } }
+</script>
+<script src="assets/fx/print.js"></script>
+<script src="assets/fx/moon.js"></script>
+<script src="assets/fx/heal.js"></script>
+<script src="assets/fx/fragility.js"></script>
+<script src="assets/fx/shake.js"></script>
+<script src="assets/fx/wave.js"></script>
+</body>
+</html>
