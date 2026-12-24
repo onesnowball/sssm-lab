@@ -66,9 +66,25 @@ async function boot() {
   try { ({ RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js')); } catch (err) { /* optional */ }
   for (const el of NODES) {
     if (el.dataset.fxMounted) continue;      // the 2D figure got there first
-    try { mount(el, THREE, RoomEnvironment); }
-    catch (err) { console.warn('[shake3d] WebGL figure failed; showing the 2D figure.', err); fallback(el); }
+    // three.js is here; the WebGL context waits until the card is within ~1 viewport
+    // ('waiting' also tells shake.js's safety net that this card is not stuck)
+    el.dataset.fx3d = 'waiting';
+    whenNear(el, () => {
+      if (el.dataset.fxMounted) return;
+      try { mount(el, THREE, RoomEnvironment); }
+      catch (err) { console.warn('[shake3d] WebGL figure failed; showing the 2D figure.', err); fallback(el); }
+    });
   }
+}
+
+function whenNear(el, fn) {
+  if (!('IntersectionObserver' in window)) { fn(); return; }
+  const io = new IntersectionObserver((es) => {
+    if (!es[es.length - 1].isIntersecting) return;
+    io.disconnect();
+    fn();
+  }, { rootMargin: '100% 0px' });
+  io.observe(el);
 }
 
 function fallback(el) {
@@ -295,14 +311,21 @@ function mount(el, THREE, RoomEnvironment) {
   const rm = !!(reduceMQ && reduceMQ.matches);
 
   // Renderer first: if no context can be made this throws before anything touches the DOM.
-  const canvas = document.createElement('canvas');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  if (!renderer.getContext()) throw new Error('no WebGL context');
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 1.0;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  // restore() makes it again whenever the card comes back near the screen after release().
+  // `canvas` is whatever fills the slot: the live WebGL canvas, or the poster while released.
+  let canvas = null, renderer = null, poster = null, envRT = null;
+  function makeRenderer() {
+    const r = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: true, powerPreference: 'high-performance' });
+    if (!r.getContext()) throw new Error('no WebGL context');
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.toneMapping = THREE.NeutralToneMapping;
+    r.toneMappingExposure = 1.0;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFShadowMap;
+    return r;
+  }
+  renderer = makeRenderer();
+  canvas = renderer.domElement;
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
   const disposables = [];
@@ -323,16 +346,21 @@ function mount(el, THREE, RoomEnvironment) {
   const C3 = (c) => new THREE.Color().setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace);
 
   /* DOM */
-  canvas.className = 'fx3d-stage';
-  canvas.tabIndex = 0;
-  canvas.setAttribute('role', 'button');
-  canvas.setAttribute('aria-label', 'Push the ground by hand');
-  canvas.style.cursor = 'grab';
   const desc = document.createElement('span');
   desc.id = 'fx-shake3d-desc-' + id;
   desc.textContent = 'Drag sideways, or use the left and right arrow keys, to push the ground under the model.';
   desc.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;';
-  canvas.setAttribute('aria-describedby', desc.id);
+  function dressCanvas(cv) {
+    cv.className = 'fx3d-stage';
+    cv.tabIndex = 0;
+    cv.setAttribute('role', 'button');
+    cv.setAttribute('aria-label', 'Push the ground by hand');
+    cv.style.cursor = 'grab';
+    cv.setAttribute('aria-describedby', desc.id);
+    cv.addEventListener('keydown', onKey);
+    cv.addEventListener('webglcontextlost', onLost);
+  }
+  dressCanvas(canvas);
   const vig = document.createElement('div');
   vig.setAttribute('aria-hidden', 'true');
   vig.style.cssText = 'position:absolute;inset:0;z-index:1;pointer-events:none;' +
@@ -386,16 +414,19 @@ function mount(el, THREE, RoomEnvironment) {
   const TARGET = new THREE.Vector3(0, 0.85, 0.1);
   const AZ0 = 0.5, EL0 = 0.27, DIST = 12;
 
-  if (RoomEnvironment) {
+  function makeEnv() {   // GPU-rendered, so made again with each renderer
+    if (!RoomEnvironment) return;
     try {
       const pm = new THREE.PMREMGenerator(renderer);
       const room = new RoomEnvironment();
-      scene.environment = keep(pm.fromScene(room, 0.04).texture);
+      envRT = pm.fromScene(room, 0.04);
+      scene.environment = envRT.texture;
       scene.environmentIntensity = 0.2;
       if (room.dispose) room.dispose();
       pm.dispose();
     } catch (err) { /* environment lighting is optional */ }
   }
+  makeEnv();
 
   // lights
   scene.add(new THREE.HemisphereLight(C3(mix(P.ink, P.cool, 0.35)), C3(mul(P.bg, 0.6)), 0.2));
@@ -868,8 +899,7 @@ function mount(el, THREE, RoomEnvironment) {
     W = w; H = h;
     const small = W < 560;
     dpr = Math.min(small ? 1.5 : 2, window.devicePixelRatio || 1);
-    renderer.setPixelRatio(dpr);
-    renderer.setSize(W, H, false);
+    if (renderer) { renderer.setPixelRatio(dpr); renderer.setSize(W, H, false); }
     const ms = small ? 1024 : 2048;
     if (key.shadow.mapSize.x !== ms) {
       key.shadow.mapSize.set(ms, ms);
@@ -1030,7 +1060,7 @@ function mount(el, THREE, RoomEnvironment) {
   }
 
   function renderNow() {
-    if (!W || dead) return;
+    if (!W || dead || !renderer) return;
     updateScene();
     renderer.render(scene, camera);
     drawStrip();
@@ -1039,7 +1069,7 @@ function mount(el, THREE, RoomEnvironment) {
 
   function frameLoop(now) {
     raf = 0;
-    if (dead) return;
+    if (dead || !renderer) return;
     if (!onScreen || !docVisible) { lastT = 0; return; }
     let dt = lastT ? (now - lastT) / 1000 : 1 / 60;
     lastT = now;
@@ -1050,7 +1080,7 @@ function mount(el, THREE, RoomEnvironment) {
     else lastT = 0;
   }
   function kick() {
-    if (!raf && !dead && onScreen && docVisible && W && busy()) { lastT = 0; raf = requestAnimationFrame(frameLoop); }
+    if (!raf && !dead && renderer && onScreen && docVisible && W && busy()) { lastT = 0; raf = requestAnimationFrame(frameLoop); }
   }
 
   /* input */
@@ -1099,7 +1129,7 @@ function mount(el, THREE, RoomEnvironment) {
     kbdT = 0.2;
     kick();
   };
-  on(canvas, 'keydown', (e) => {
+  function onKey(e) {   // bound to each WebGL canvas by dressCanvas()
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault(); shove(e.key === 'ArrowLeft' ? -1 : 1);
     } else if (e.key === 'Enter' || e.key === ' ') {
@@ -1107,7 +1137,7 @@ function mount(el, THREE, RoomEnvironment) {
     } else if (e.key === 'Escape' && playing && !fadeOut) {
       fadeOut = true; updateUI(); kick();
     }
-  });
+  }
   on(btn, 'click', () => {
     engaged = true; autoplay = false;
     if (playing && !fadeOut) fadeOut = true;
@@ -1134,19 +1164,65 @@ function mount(el, THREE, RoomEnvironment) {
     if (io) io.disconnect();
     cleanups.forEach((f) => f());
     disposables.forEach((d) => { try { d.dispose(); } catch (e) { /* ignore */ } });
+    if (envRT) envRT.dispose();
     if (key.shadow.map) key.shadow.map.dispose();
-    try { renderer.dispose(); } catch (e) { /* ignore */ }
+    try { if (renderer) renderer.dispose(); } catch (e) { /* ignore */ }
     [canvas, vig, strip, hint, ui, desc].forEach((n) => n.remove());
     delete el.dataset.fxMounted;
     delete el._fx3dTeardown;
   }
   el._fx3dTeardown = teardown;
 
-  on(canvas, 'webglcontextlost', (e) => {
+  // A real loss (driver reset, too many contexts): the 2D figure. release() unhooks this first,
+  // so giving the context back on purpose never lands here.
+  function onLost(e) {
     e.preventDefault();
     console.warn('[shake3d] WebGL context lost; switching to the 2D figure.');
     setTimeout(() => fallback(el), 0);
-  });
+  }
+
+  // Phones cap live WebGL contexts and drop the oldest, so the context is given back while the card
+  // is more than ~2 viewports away and made again within ~1. The simulation state lives here and is
+  // kept (it simply pauses); a 2D snapshot of the last frame fills the canvas's slot meanwhile.
+  function release() {
+    if (!renderer || dead) return;
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    lastT = 0;
+    const cv = canvas, r = renderer;
+    if (!poster) {
+      poster = document.createElement('canvas');
+      poster.className = 'fx3d-stage';
+      poster.setAttribute('aria-hidden', 'true');
+      poster.style.background = css(P.bg);
+    }
+    if (W && !r.getContext().isContextLost()) {
+      renderNow();                       // draw now: the drawing buffer can only be read in this task
+      poster.width = cv.width; poster.height = cv.height;
+      poster.getContext('2d').drawImage(cv, 0, 0);
+    }
+    cv.removeEventListener('webglcontextlost', onLost);
+    cv.replaceWith(poster); canvas = poster;
+    if (dragging) { dragging = false; pid = -1; }
+    disposables.forEach((d) => { try { d.dispose(); } catch (e) { /* ignore */ } });   // re-uploaded on the next render
+    if (sensorGlows[0].geometry) sensorGlows[0].geometry.dispose();                    // the sprites' shared quad
+    if (envRT) { envRT.dispose(); envRT = null; scene.environment = null; }
+    if (key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; }
+    try { r.dispose(); r.forceContextLoss(); } catch (e) { /* ignore */ }
+    renderer = null;
+  }
+  function restore() {
+    if (renderer || dead) return;
+    let r;
+    try { r = makeRenderer(); }
+    catch (err) { console.warn('[shake3d] WebGL figure failed; showing the 2D figure.', err); fallback(el); return; }
+    renderer = r;
+    dressCanvas(r.domElement);
+    canvas.replaceWith(r.domElement); canvas = r.domElement;
+    makeEnv();
+    resize();                            // sizes the renderer and draws the first frame in this same task
+    if (poster) poster.width = poster.height = 0;
+    kick();
+  }
 
   if (rm) {
     // A still frame: the instant of peak drift in a record, with its trace behind it.
@@ -1166,6 +1242,10 @@ function mount(el, THREE, RoomEnvironment) {
       if (onScreen) kick();
     }, { threshold: 0 });
     io.observe(el);
+    const near = new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) restore(); }, { rootMargin: '100% 0px' });
+    const far = new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) release(); }, { rootMargin: '200% 0px' });
+    near.observe(el); far.observe(el);
+    cleanups.push(() => { near.disconnect(); far.disconnect(); });
   } else { onScreen = true; kick(); }
   on(document, 'visibilitychange', () => {
     docVisible = !document.hidden;
@@ -1182,8 +1262,8 @@ function mount(el, THREE, RoomEnvironment) {
         gl.finish();
         return (performance.now() - t0) / n;
       },
-      state: () => ({ xg: TB.xg, u: Array.from(F.u), pk: Array.from(F.pk), D: Array.from(F.D), uc: CNT.u, playing, W, H, dpr, busy: busy(), raf: !!raf, onScreen }),
-      renderer, scene, key, camera,
+      state: () => ({ xg: TB.xg, u: Array.from(F.u), pk: Array.from(F.pk), D: Array.from(F.D), uc: CNT.u, playing, W, H, dpr, busy: busy(), raf: !!raf, onScreen, live: !!renderer }),
+      get renderer() { return renderer; }, scene, key, camera,
     };
   }
   if (document.fonts && document.fonts.ready) {

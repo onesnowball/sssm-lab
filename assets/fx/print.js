@@ -2,7 +2,9 @@
    A gantry nozzle lays a wall bead by bead. Fresh material glows, then cures to grey.
    Illustrative model, not measured data: a layer's strength grows with its age, and the load
    on it is the weight of the layers above. Outrun the stiffening and the base squashes, bulges
-   and finally slumps. Plain canvas, no dependencies. */
+   and finally slumps. Plain canvas, no dependencies.
+   The 3D version (print3d.js) replaces this when WebGL2 is available and falls back to it
+   through window.FX2D.print; without WebGL2 this one mounts on its own. */
 (() => {
   'use strict';
   const nodes = document.querySelectorAll('[data-fx="print"]');
@@ -81,11 +83,12 @@
   };
 
   let uid = 0;
-  nodes.forEach((el) => {
-    if (el.__fxPrint) return;
+  function mountOnce(el) {
+    if (el.__fxPrint || el.dataset.fxMounted) return;
     el.__fxPrint = true;
+    el.dataset.fxMounted = '2d';
     mount(el, ++uid);
-  });
+  }
 
   function mount(el, id) {
     const cv = document.createElement('canvas');
@@ -1485,5 +1488,20 @@
     }
 
     showSpeed();
+  }
+
+  // With WebGL2 the three.js version (assets/fx/print3d.js) takes over and calls FX2D.print(el)
+  // if three.js or a WebGL context fails. If print3d.js never claims a node at all (failed to
+  // load), mount the 2D figure after the page has loaded so the card is never blank.
+  window.FX2D = window.FX2D || {};
+  window.FX2D.print = mountOnce;
+  if (document.documentElement.classList.contains('webgl')) {
+    const rescue = (stuck) => nodes.forEach((el) => {
+      if (!el.dataset.fxMounted && (!el.dataset.fx3d || (stuck && el.dataset.fx3d === 'loading'))) mountOnce(el);
+    });
+    const arm = () => { setTimeout(() => rescue(false), 1500); setTimeout(() => rescue(true), 12000); };
+    if (document.readyState === 'complete') arm(); else window.addEventListener('load', arm, { once: true });
+  } else {
+    nodes.forEach(mountOnce);
   }
 })();

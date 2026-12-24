@@ -1,7 +1,9 @@
 /* Self-healing cement composite: interactive figure for [data-fx="heal"].
    Drag across the slab to crack it. Microcapsules the crack passes through rupture, and the
    healing agent wicks along the crack (capillary flow), fills it and cures into a pale seam.
-   Idle for a few seconds and it demonstrates itself. Plain canvas 2D, no dependencies. */
+   Idle for a few seconds and it demonstrates itself. Plain canvas 2D, no dependencies.
+   With WebGL2 the three.js version (assets/fx/heal3d.js) takes the figure and only calls this
+   one, as FX2D.heal(el), if three.js or a WebGL context fails. */
 (() => {
   'use strict';
   const nodes = document.querySelectorAll('[data-fx="heal"]');
@@ -506,7 +508,7 @@
       g.restore();
       // legend, top right
       if (W >= 460) {
-        const label = 'Healing-agent capsule';
+        const label = 'Healing agent';
         g.font = '600 12px Archivo, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'right';
         g.fillStyle = C.mutedS; g.fillText(label, S.x1, 21);
         const tw = g.measureText(label).width;
@@ -1501,9 +1503,25 @@
     build();
   }
 
-  nodes.forEach((el, i) => {
-    if (el.__healFx) return;
+  // Without WebGL2 this mounts at once. With it, heal3d.js claims the figure and calls
+  // FX2D.heal(el) only on failure; if it never claims a node (failed to load), mount the 2D
+  // figure after the page has loaded so the card is never blank.
+  let count = 0;
+  function mountOnce(el) {
+    if (el.__healFx || el.dataset.fxMounted) return;
     el.__healFx = true;
-    mount(el, i);
-  });
+    el.dataset.fxMounted = '2d';
+    mount(el, count++);
+  }
+  window.FX2D = window.FX2D || {};
+  window.FX2D.heal = mountOnce;
+  if (document.documentElement.classList.contains('webgl')) {
+    const rescue = (stuck) => nodes.forEach((el) => {
+      if (!el.dataset.fxMounted && (!el.dataset.fx3d || (stuck && el.dataset.fx3d === 'loading'))) mountOnce(el);
+    });
+    const arm = () => { setTimeout(() => rescue(false), 1500); setTimeout(() => rescue(true), 12000); };
+    if (document.readyState === 'complete') arm(); else window.addEventListener('load', arm, { once: true });
+  } else {
+    nodes.forEach(mountOnce);
+  }
 })();

@@ -289,11 +289,14 @@ function glowTexture(THREE) {
 function mount(el, THREE) {
   const nodes = [];
   const cleanups = [];
-  let renderer = null, disposed = false;
+  // `canvas` is whatever fills the figure's slot: the live WebGL canvas, or the poster (a 2D snapshot
+  // of the last frame) while the context is released far off screen; see release() and restore().
+  let renderer = null, canvas = null, poster = null, disposed = false;
   el.__moon3dDispose = () => {
     disposed = true;
     cleanups.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
     nodes.forEach((n) => n.remove());
+    if (canvas) canvas.remove();
     if (renderer) { try { renderer.dispose(); renderer.forceContextLoss(); } catch (_) { /* ignore */ } }
   };
   const on = (t, type, fn, opt) => { t.addEventListener(type, fn, opt); cleanups.push(() => t.removeEventListener(type, fn, opt)); };
@@ -312,14 +315,22 @@ function mount(el, THREE) {
   const bgC = new THREE.Color().setStyle(css('--fx-bg', '#0c1c2c'));
 
   /* DOM */
-  const canvas = document.createElement('canvas');
-  canvas.tabIndex = 0;
-  canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', 'The Moon, rendered from NASA orbiter imagery and laser-altimeter relief, with an illustrative 3D-printed habitat dome near the south pole. Drag, or use the arrow keys, to turn it.');
-  canvas.style.cssText = 'cursor:grab;outline:none;border-radius:inherit;touch-action:pan-y;background:' +
+  const LABEL = 'The Moon, rendered from NASA orbiter imagery and laser-altimeter relief, with an illustrative 3D-printed habitat dome near the south pole. Drag, or use the arrow keys, to turn it.';
+  const SKY = 'border-radius:inherit;background:' +
     `radial-gradient(38% 30% at 14% 16%, ${srgb(accent, 1, 0.08)}, transparent 72%),` +
     `radial-gradient(120% 95% at 50% 48%, ${srgb(bgC, 1.25, 1)} 0%, ${srgb(bgC, 1, 1)} 42%, ${srgb(bgC, 0.42, 1)} 100%)`;
-  el.appendChild(canvas); nodes.push(canvas);
+  function makeCanvas() {
+    const cv = document.createElement('canvas');
+    cv.tabIndex = 0;
+    cv.setAttribute('role', 'img');
+    cv.setAttribute('aria-label', LABEL);
+    cv.style.cssText = 'cursor:grab;outline:none;touch-action:pan-y;' + SKY;
+    // first in the figure, under the hint, label and buttons: in the poster's place if there is one
+    if (canvas) canvas.replaceWith(cv); else el.insertBefore(cv, el.firstChild);
+    canvas = cv;
+    bindCanvas(cv);
+    return cv;
+  }
 
   const hint = document.createElement('div');
   hint.className = 'fx-hint';
@@ -366,16 +377,19 @@ function mount(el, THREE) {
   ui.append(flyBtn, credit);
   el.appendChild(ui); nodes.push(ui);
 
-  /* Renderer */
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'default' });
-  if (!renderer.capabilities.isWebGL2) throw new Error('WebGL2 unavailable');
-  renderer.setClearColor(0x000000, 0);
-  renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 1.0;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  /* Renderer (made again by restore() each time the card comes back near the screen) */
   let shaderFailed = false;
-  renderer.debug.onShaderError = () => { shaderFailed = true; };
+  function createRenderer() {
+    renderer = new THREE.WebGLRenderer({ canvas: makeCanvas(), antialias: true, alpha: true, powerPreference: 'default' });
+    if (!renderer.capabilities.isWebGL2) throw new Error('WebGL2 unavailable');
+    renderer.setClearColor(0x000000, 0);
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.debug.onShaderError = () => { shaderFailed = true; };
+  }
+  createRenderer();
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(FOV0, 4 / 3, 0.005, 200);
@@ -555,7 +569,7 @@ function mount(el, THREE) {
   /* Layout */
   function layout() {
     const w = el.clientWidth, h = el.clientHeight;
-    if (!w || !h) return false;
+    if (!w || !h || !renderer) return false;
     const small = Math.min(w, window.innerWidth || w) < 640;
     const dpr = Math.min(window.devicePixelRatio || 1, small ? 1.5 : 2);
     const changed = w !== W || h !== H || renderer.getPixelRatio() !== dpr;
@@ -688,7 +702,7 @@ function mount(el, THREE) {
   }
 
   function render() {
-    if (disposed || !W) return;
+    if (disposed || !W || !renderer) return;
     placeCamera();
     moonU.uRot.value.setFromMatrix4(moonGroup.matrixWorld);
     moonU.uDetail.value = zoomT;
@@ -790,7 +804,7 @@ function mount(el, THREE) {
     sync();
   }
   const animating = () => !reduced || zoomLin !== (zoomOn ? 1 : 0) || (ready && fade < 1);
-  function shouldRun() { return onScreen && !document.hidden && !disposed && W > 0 && animating(); }
+  function shouldRun() { return onScreen && !document.hidden && !disposed && !!renderer && W > 0 && animating(); }
   function sync() {
     if (disposed) return;
     if (shouldRun()) {
@@ -803,12 +817,15 @@ function mount(el, THREE) {
   }
   const kick = () => { sync(); if (!raf) requestRender(); };
 
-  /* Input */
+  /* Input. Each WebGL canvas gets its own listeners; they go with it when it is released. */
   function updateFocus() {
+    if (!canvas) return;
     canvas.style.outline = focusKbd && document.activeElement === canvas ? `2px solid ${accentCss}` : 'none';
     canvas.style.outlineOffset = '-4px';
   }
-  on(canvas, 'pointerdown', (e) => {
+  function bindCanvas(cv) {
+  const on = (t, type, fn) => t.addEventListener(type, fn);
+  on(cv, 'pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     focusKbd = false; updateFocus();
     dragging = true; pid = e.pointerId; dragType = e.pointerType;
@@ -817,7 +834,7 @@ function mount(el, THREE) {
     canvas.style.cursor = 'grabbing';
     lastInput = clock;
   });
-  on(canvas, 'pointermove', (e) => {
+  on(cv, 'pointermove', (e) => {
     if (!dragging || e.pointerId !== pid) return;
     const dx = e.clientX - lx, dy = e.clientY - ly, dts = Math.max(1, e.timeStamp - lt) / 1000;
     lx = e.clientX; ly = e.clientY; lt = e.timeStamp;
@@ -847,9 +864,9 @@ function mount(el, THREE) {
     lastInput = clock;
     kick();
   };
-  on(canvas, 'pointerup', endDrag);
-  on(canvas, 'pointercancel', endDrag);
-  on(canvas, 'keydown', (e) => {
+  on(cv, 'pointerup', endDrag);
+  on(cv, 'pointercancel', endDrag);
+  on(cv, 'keydown', (e) => {
     const k = e.key;
     if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'ArrowUp' && k !== 'ArrowDown') return;
     e.preventDefault();
@@ -867,8 +884,12 @@ function mount(el, THREE) {
     if (hint.style.opacity !== '0') hint.style.opacity = '0';
     kick();
   });
-  on(canvas, 'keyup', (e) => { if (e.key === 'Tab') { focusKbd = true; updateFocus(); } });
-  on(canvas, 'blur', () => { focusKbd = false; updateFocus(); });
+  on(cv, 'keyup', (e) => { if (e.key === 'Tab') { focusKbd = true; updateFocus(); } });
+  on(cv, 'blur', () => { focusKbd = false; updateFocus(); });
+  // a canvas we released ourselves (no longer in the slot) is ignored here; never the 2D Moon for it
+  on(cv, 'webglcontextlost', (e) => { e.preventDefault(); if (cv === canvas && raf) { cancelAnimationFrame(raf); raf = 0; } });
+  on(cv, 'webglcontextrestored', () => { if (cv === canvas) kick(); });
+  }
   on(flyBtn, 'click', () => {
     zoomOn = !zoomOn;
     flyBtn.textContent = zoomOn ? 'Whole Moon' : 'Fly to the habitat';
@@ -898,9 +919,59 @@ function mount(el, THREE) {
     kick();
   };
   if (REDUCED.addEventListener) { REDUCED.addEventListener('change', onRM); cleanups.push(() => REDUCED.removeEventListener('change', onRM)); }
-  on(canvas, 'webglcontextlost', (e) => { e.preventDefault(); if (raf) { cancelAnimationFrame(raf); raf = 0; } });
-  on(canvas, 'webglcontextrestored', () => kick());
   cleanups.push(() => { if (raf) cancelAnimationFrame(raf); if (pending) cancelAnimationFrame(pending); });
+
+  // Phones cap live WebGL contexts and drop the oldest, so the context is given back while the card
+  // is more than ~2 viewports away and made again within ~1. All figure state lives here and is
+  // kept; a 2D snapshot of the last frame (same CSS, same slot) stands in for the canvas meanwhile.
+  function freeGPU() {
+    const all = new Set();
+    scene.traverse((o) => {
+      if (o.geometry) all.add(o.geometry);
+      [].concat(o.material || []).forEach((m) => {
+        all.add(m);
+        Object.values(m).forEach((v) => { if (v && v.isTexture) all.add(v); });
+        if (m.uniforms) Object.values(m.uniforms).forEach((u) => { if (u && u.value && u.value.isTexture) all.add(u.value); });
+      });
+      if (o.shadow && o.shadow.map) { o.shadow.map.dispose(); o.shadow.map = null; }
+    });
+    all.forEach((x) => { try { x.dispose(); } catch (_) { /* ignore */ } });   // three.js re-uploads on the next render
+  }
+  function release() {
+    if (!renderer || disposed) return;
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (pending) { cancelAnimationFrame(pending); pending = 0; }
+    const cv = canvas, r = renderer;
+    if (!poster) {
+      poster = document.createElement('canvas');
+      poster.setAttribute('role', 'img');
+      poster.setAttribute('aria-label', LABEL);
+      poster.style.cssText = SKY;
+    }
+    if (W && !r.getContext().isContextLost()) {
+      render();                         // draw now: the drawing buffer can only be read in this task
+      if (disposed) return;
+      poster.width = cv.width; poster.height = cv.height;
+      poster.getContext('2d').drawImage(cv, 0, 0);
+    }
+    cv.replaceWith(poster); canvas = poster;
+    dragging = false; pid = -1;
+    freeGPU();
+    try { r.dispose(); r.forceContextLoss(); } catch (_) { /* ignore */ }
+    renderer = null; W = H = 0;
+  }
+  function restore() {
+    if (renderer || disposed) return;
+    try { createRenderer(); } catch (err) { fallback(el, err); return; }
+    layout();
+    step(0); render();                  // first frame in the same task as the swap: no blank card
+    if (poster) poster.width = poster.height = 0;
+    kick();
+  }
+  const near = new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) restore(); }, { rootMargin: '100% 0px' });
+  const far = new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) release(); }, { rootMargin: '200% 0px' });
+  near.observe(el); far.observe(el);
+  cleanups.push(() => { near.disconnect(); far.disconnect(); });
 
   layout();
   placeCamera();
@@ -923,6 +994,7 @@ function mount(el, THREE) {
     moon.visible = true;
     ready = true;
     if (reduced) fade = 1;
+    if (!renderer) return;              // released meanwhile: restore() draws it when the card is back
     try { renderer.compile(scene, camera); } catch (err) { fallback(el, err); return; }
     if (shaderFailed) { fallback(el, 'shader compile error'); return; }
     kick();

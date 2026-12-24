@@ -58,16 +58,22 @@ async function boot() {
   const stage = document.createElement('div');
   stage.className = 'hero3d';
   stage.setAttribute('aria-hidden', 'true');
-  const canvas = document.createElement('canvas');
-  stage.append(canvas);
   poster.after(stage);
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
-  renderer.setClearColor(0x0a1622, 1);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  // The renderer and its canvas are made again by restore() when the hero comes back near the screen
+  // after release() gave the context up (see the end of boot()).
+  let renderer = null, canvas = null;
+  const makeRenderer = () => {
+    canvas = document.createElement('canvas');
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+    renderer.setClearColor(0x0a1622, 1);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+  };
+  makeRenderer();
+  stage.append(canvas);
   const gl = renderer.getContext();
   const maxPoint = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] || 64;
 
@@ -1003,8 +1009,10 @@ async function boot() {
   grade.renderOrder = 900;
   scene.add(grade);
 
-  /* ── A little environment light for the metal and the wet bead ── */
-  {
+  /* ── A little environment light for the metal and the wet bead (rendered on the GPU, so made
+        again with each renderer) ── */
+  let envRT = null;
+  const makeEnv = () => {
     const pm = new THREE.PMREMGenerator(renderer);
     const envScene = new THREE.Scene();
     const s = new THREE.Mesh(sky.geometry, sky.material.clone());
@@ -1015,10 +1023,13 @@ async function boot() {
     const floor = new THREE.Mesh(new THREE.CircleGeometry(95, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x8fa3b5 }));
     floor.position.y = -2;
     envScene.add(s, warm, floor);
-    scene.environment = pm.fromScene(envScene, 0.04, 0.1, 400).texture;
+    envRT = pm.fromScene(envScene, 0.04, 0.1, 400);
+    scene.environment = envRT.texture;
     scene.environmentIntensity = 0.5;
     pm.dispose();
-  }
+    [s.material, warm.geometry, warm.material, floor.geometry, floor.material].forEach((x) => x.dispose());
+  };
+  makeEnv();
 
   /* ── Print timeline ───────────────────────────────────────── */
   const pathPoint = (c, out) => {   // the bead centreline at print time c (and the hop between layers)
@@ -1086,7 +1097,7 @@ async function boot() {
   const ptr = { x: 0, y: 0, tx: 0, ty: 0, mx: 9, my: 9, on: 0, onT: 0 };
   if (finePointer) {
     hero.addEventListener('pointermove', (e) => {
-      const b = hero.getBoundingClientRect(), c = canvas.getBoundingClientRect();
+      const b = hero.getBoundingClientRect(), c = stage.getBoundingClientRect();   // the canvas fills the stage
       ptr.tx = ((e.clientX - b.left) / b.width - 0.5) * 2;
       ptr.ty = ((e.clientY - b.top) / b.height - 0.5) * 2;
       ptr.mx = ((e.clientX - c.left) / c.width) * 2 - 1;
@@ -1109,7 +1120,7 @@ async function boot() {
   let quality = 1, glowScale = 1;
   const resize = () => {
     const w = stage.clientWidth, h = stage.clientHeight;
-    if (!w || !h) return;
+    if (!w || !h || !renderer) return;
     const nar = narrow.matches, A = w / h;
     renderer.setPixelRatio(Math.min(devicePixelRatio || 1, nar || w < 760 ? 1.25 : 1.75) * quality);
     renderer.setSize(w, h, false);
@@ -1244,7 +1255,8 @@ async function boot() {
   };
 
   /* ── Run loop, visibility, resize, fallbacks ─────────────── */
-  let raf = 0, last = 0, inView = true, lost = false, started = false, simT = 0, adaptAt = 0;
+  // live: a renderer exists and its canvas is in the stage (false while released, or while a new one compiles)
+  let raf = 0, last = 0, inView = true, lost = false, started = false, simT = 0, adaptAt = 0, live = true;
   const frames = [];
   const tick = (now) => {
     raf = requestAnimationFrame(tick);
@@ -1261,9 +1273,9 @@ async function boot() {
       if (avg > 0.021) { quality -= 0.15; resize(); frames.length = 0; adaptAt = now + 3000; }
     }
   };
-  const still = () => { update(0, simT); renderer.render(scene, camera); };
+  const still = () => { if (!live) return; update(0, simT); renderer.render(scene, camera); };
   const sync = () => {
-    const go = started && inView && !document.hidden && !reduce.matches && !lost;
+    const go = started && live && inView && !document.hidden && !reduce.matches && !lost;
     if (go && !raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
     else if (!go && raf) { cancelAnimationFrame(raf); raf = 0; }
   };
@@ -1275,8 +1287,11 @@ async function boot() {
   reduce.addEventListener('change', () => { sync(); if (reduce.matches && started) still(); });
   narrow.addEventListener('change', () => { resize(); if (!raf && started) still(); });
   new ResizeObserver(() => { resize(); if (!raf && started) still(); }).observe(stage);
-  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; sync(); hero.classList.remove('is-3d'); });
-  canvas.addEventListener('webglcontextrestored', () => { lost = false; still(); hero.classList.add('is-3d'); sync(); });
+  // a real loss shows the illustration again; release() unhooks these before it gives the context up
+  const onLost = (e) => { e.preventDefault(); lost = true; sync(); hero.classList.remove('is-3d'); };
+  const onRestored = () => { lost = false; still(); hero.classList.add('is-3d'); sync(); };
+  canvas.addEventListener('webglcontextlost', onLost);
+  canvas.addEventListener('webglcontextrestored', onRestored);
 
   // First frame: compile shaders (in parallel where the driver allows), draw, then cross-fade.
   if (reduce.matches) tl.clock = tl.heat = PRINT_END * 0.72;
@@ -1289,10 +1304,78 @@ async function boot() {
   hero.classList.add('is-3d');
   sync();
 
+  /* ── Give the context back far off screen ──────────────────── */
+  // Phones cap live WebGL contexts and drop the oldest (the research figures need theirs), so the
+  // context is released while the hero is more than ~2 viewports away and made again within ~1.
+  // Everything the scene is (timeline, domes, particles, snow) stays; a 2D snapshot of the last frame
+  // holds the stage meanwhile, and a new canvas replaces it only once its first frame is drawn.
+  let snap = null, gen = 0, failed = false;
+  const freeGPU = () => {
+    const all = new Set();
+    scene.traverse((o) => {
+      if (o.geometry) all.add(o.geometry);
+      [].concat(o.material || [], o.customDepthMaterial || []).forEach((m) => {
+        all.add(m);
+        Object.values(m).forEach((v) => { if (v && v.isTexture) all.add(v); });
+        if (m.uniforms) Object.values(m.uniforms).forEach((u) => { if (u && u.value && u.value.isTexture) all.add(u.value); });
+      });
+      if (o.shadow && o.shadow.map) { o.shadow.map.dispose(); o.shadow.map = null; }
+    });
+    all.forEach((x) => { try { x.dispose(); } catch (_) { /* ignore */ } });   // re-uploaded on the next render
+    if (envRT) { envRT.dispose(); envRT = null; scene.environment = null; }
+  };
+  const release = () => {
+    if (!renderer || failed) return;
+    gen++;                                        // cancels a restore still compiling
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    const cv = canvas, r = renderer;
+    if (live && !lost && !r.getContext().isContextLost()) {
+      still();                                    // draw now: the drawing buffer can only be read in this task
+      snap = snap || document.createElement('canvas');
+      snap.width = cv.width; snap.height = cv.height;
+      snap.getContext('2d').drawImage(cv, 0, 0);
+      cv.replaceWith(snap);
+    } else if (cv.isConnected) cv.remove();
+    live = false;
+    cv.removeEventListener('webglcontextlost', onLost);
+    cv.removeEventListener('webglcontextrestored', onRestored);
+    freeGPU();
+    try { r.dispose(); r.forceContextLoss(); } catch (_) { /* ignore */ }
+    renderer = canvas = null;
+  };
+  const restore = async () => {
+    if (renderer || failed) return;
+    const my = ++gen;
+    try {
+      makeRenderer();
+      canvas.addEventListener('webglcontextlost', onLost);
+      canvas.addEventListener('webglcontextrestored', onRestored);
+      makeEnv();
+      resize();
+      await renderer.compileAsync(scene, camera);   // off the main thread where the driver allows
+    } catch (err) {
+      if (my !== gen) return;
+      console.warn('[hero3d] keeping the illustration:', err);
+      failed = true; hero.classList.remove('is-3d'); stage.remove();
+      return;
+    }
+    if (my !== gen) return;                       // released again while compiling
+    if (snap && snap.isConnected) snap.replaceWith(canvas); else stage.append(canvas);
+    live = true; lost = false;
+    frames.length = 0; adaptAt = performance.now() + 3000;   // don't judge the GPU by the compile hitch
+    still();                                      // first frame in the same task as the swap
+    if (snap) snap.width = snap.height = 0;
+    hero.classList.add('is-3d');
+    sync();
+  };
+  new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) restore(); }, { rootMargin: '100% 0px' }).observe(stage);
+  new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) release(); }, { rootMargin: '200% 0px' }).observe(stage);
+
   window.__hero3d = {   // read-only numbers for checking performance from the console
-    get triangles() { return renderer.info.render.triangles; },
-    get calls() { return renderer.info.render.calls; },
-    get pixelRatio() { return renderer.getPixelRatio(); },
+    get triangles() { return renderer ? renderer.info.render.triangles : 0; },
+    get calls() { return renderer ? renderer.info.render.calls : 0; },
+    get pixelRatio() { return renderer ? renderer.getPixelRatio() : 0; },
     get phase() { return tl.phase; },
+    get live() { return live; },
   };
 }

@@ -1,8 +1,10 @@
 /* Seismic fragility. A reinforced-concrete frame with an open ground storey (piloti) sways under
    the chosen shaking intensity and picks up damage, linked to lognormal fragility curves
    P(DS >= ds | Sa) fitted to illustrative multiple-stripe simulation results.
-   Mounts on every [data-fx="fragility"]. The slider, or a horizontal drag on the plot, sets Sa;
-   a tap on the building gives it a shove. Plain canvas, no dependencies. */
+   The slider, or a horizontal drag on the plot, sets Sa; a tap on the building gives it a shove.
+   Plain canvas, no dependencies. This is the 2D version: without WebGL2 it mounts on every
+   [data-fx="fragility"]; with WebGL2 the three.js version (fragility3d.js) takes the figure and
+   only calls FX2D.fragility(el) if three.js or a WebGL context fails. */
 (() => {
   'use strict';
 
@@ -1035,11 +1037,26 @@
     }
   }
 
-  const init = () => {
-    document.querySelectorAll('[data-fx="fragility"]').forEach((el) => {
-      if (!el.__fxFragility) el.__fxFragility = new Fragility(el);
+  // With WebGL2 the three.js version (assets/fx/fragility3d.js) takes over and calls
+  // FX2D.fragility(el) if three.js or a WebGL context fails. If fragility3d.js never claims a node
+  // (failed to load), mount the 2D figure after the page has loaded so the card is never blank.
+  const nodes = () => document.querySelectorAll('[data-fx="fragility"]');
+  function mountOnce(el) {
+    if (el.dataset.fxMounted || el.__fxFragility) return;
+    el.dataset.fxMounted = '2d';
+    el.__fxFragility = new Fragility(el);
+  }
+  window.FX2D = window.FX2D || {};
+  window.FX2D.fragility = mountOnce;
+  if (document.documentElement.classList.contains('webgl')) {
+    const rescue = (stuck) => nodes().forEach((el) => {
+      if (!el.dataset.fxMounted && (!el.dataset.fx3d || (stuck && el.dataset.fx3d === 'loading'))) mountOnce(el);
     });
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+    const arm = () => { setTimeout(() => rescue(false), 1500); setTimeout(() => rescue(true), 12000); };
+    if (document.readyState === 'complete') arm(); else window.addEventListener('load', arm, { once: true });
+  } else {
+    const init = () => nodes().forEach(mountOnce);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+  }
 })();

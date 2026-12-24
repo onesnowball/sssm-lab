@@ -33,14 +33,14 @@ Each research card hosts one self-contained canvas figure in `assets/fx/`:
 
 | File | Figure |
 |---|---|
-| `print.js` | 3D printing: print speed versus buildability (too fast and the wall slumps) |
+| `print3d.js` | 3D printing in three.js: a gantry lays a wall bead by bead; too fast and the bottom layers squash and the wall collapses (illustrative buildability model). `print.js` is its 2D fallback. |
 | `moon3d.js` | The Moon in three.js from NASA imagery (textures in `assets/fx/moon/`), draggable, with an illustrative habitat dome printing itself near the south pole and a "Fly to the habitat" close-up. `moon.js` is its 2D fallback when WebGL2 or three.js is unavailable. |
-| `heal.js` | Self-healing composite: drag to crack, capsules release healing agent |
-| `fragility.js` | Seismic fragility curves linked to a swaying building |
+| `heal3d.js` | Smart composites in three.js, two modes. Heal: crack the block, water seeps in, superabsorbent polymer swells and healing products seal it. Heat: copper electrodes warm a conductive block, shown as an infrared colour map. `heal.js` is its 2D fallback. |
+| `fragility3d.js` | AI for seismic performance in three.js: a city block recoloured instantly by predicted damage state as intensity changes, with fragility curves (illustrative model). `fragility.js` is its 2D fallback. |
 | `shake3d.js` | A containment structure and a 3-storey frame under a synthetic earthquake, in three.js (a 3-DOF shear building integrated with Newmark's method). `shake.js` is its 2D fallback. The lab does not run shake-table tests, so this is drawn as a simulation. |
-| `wave.js` | Ultrasonic crack detection with an oscilloscope trace |
+| `wave3d.js` | Ultrasonic crack detection in three.js: a GPU wave-equation solver on a cut concrete slab with aggregate scattering, a draggable crack and a live receiver trace. `wave.js` is its 2D fallback. |
 
-A figure mounts on any `<div class="fx" data-fx="name">`. `fx-lab.html` shows all six on one page for testing (`fx-lab.html?only=moon` shows one). Numbers inside the figures are illustrative, not measured data.
+A figure mounts on any `<div class="fx" data-fx="name">`. Each 3D figure creates its WebGL context only when its card is within about one screen of view and releases it beyond two (showing a snapshot meanwhile), so phones never run too many at once. `fx-lab.html` shows all six on one page for testing (`fx-lab.html?only=moon` shows one). Numbers inside the figures are illustrative, not measured data.
 
 ## After editing CSS or JS
 

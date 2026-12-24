@@ -3,7 +3,8 @@
    diffracts around its tip to the receiver. The block's wave field and the
    oscilloscope trace come from one model (same wavelet, same path lengths),
    so the arrival time and amplitude on the scope match what you see.
-   Plain canvas, no libraries. */
+   Plain canvas, no libraries. Mounts itself only when WebGL2 is missing; otherwise it is
+   the fallback for assets/fx/wave3d.js, exposed as window.FX2D.wave. */
 (function () {
   'use strict';
 
@@ -949,9 +950,29 @@
     relayout();
   }
 
+  // With WebGL2 the three.js version (assets/fx/wave3d.js) claims the card and calls
+  // FX2D.wave(el) if three.js, WebGL or its shaders fail. If wave3d.js never claims a card
+  // (it failed to load), or stays stuck loading, mount this figure so the card is never blank.
+  function mountOnce(el) {
+    if (el.dataset.fxMounted) return;
+    el.dataset.fxMounted = '2d';
+    mount(el);
+  }
+  window.FX2D = window.FX2D || {};
+  window.FX2D.wave = mountOnce;
+  function all() { return document.querySelectorAll('[data-fx="wave"]'); }
   function init() {
-    var els = document.querySelectorAll('[data-fx="wave"]');
-    for (var i = 0; i < els.length; i++) mount(els[i]);
+    var els = all(), i;
+    if (!document.documentElement.classList.contains('webgl')) { for (i = 0; i < els.length; i++) mountOnce(els[i]); return; }
+    var rescue = function (stuck) {
+      var n = all();
+      for (var j = 0; j < n.length; j++) {
+        var el = n[j];
+        if (!el.dataset.fxMounted && (!el.dataset.fx3d || (stuck && el.dataset.fx3d === 'loading'))) mountOnce(el);
+      }
+    };
+    var arm = function () { setTimeout(function () { rescue(false); }, 1500); setTimeout(function () { rescue(true); }, 12000); };
+    if (document.readyState === 'complete') arm(); else window.addEventListener('load', arm, { once: true });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
