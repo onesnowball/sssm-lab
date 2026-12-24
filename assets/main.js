@@ -164,7 +164,7 @@
   $$('a[target="_blank"]').forEach((a) => { if (!a.querySelector('.sr-only')) a.insertAdjacentHTML('beforeend', NEWTAB); });
 
   // Lab photos open larger in a dialog (Escape, the × button or a click outside closes it).
-  const zooms = $$('.mosaic .zoom');
+  const zooms = $$('.mosaic .zoom, .figs .zoom');
   if (zooms.length && typeof HTMLDialogElement === 'function') {
     const box = document.createElement('dialog');
     box.className = 'lightbox';
@@ -177,7 +177,8 @@
     zooms.forEach((b) => b.addEventListener('click', () => {
       const img = $('img', b);
       big.src = img.currentSrc || img.src; big.alt = img.alt;
-      cap.textContent = b.closest('figure').querySelector('figcaption')?.textContent || '';
+      const fc = b.closest('figure').querySelector('figcaption');
+      cap.textContent = (fc?.querySelector('b') || fc)?.textContent || '';
       box.showModal();
     }));
   }

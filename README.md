@@ -24,6 +24,7 @@ Run it inside this folder, then open http://localhost:4173.
 | Snowfall | `assets/snow.js`. Each `<canvas class="snow">` is one snowy band; the snowflake button turns it off and the choice is remembered. |
 | Hero scene | `assets/hero3d.js` (three.js: the gantry printer, the dome, the Moon, snow). The `<svg class="scene">` in `index.html` is the poster shown while it loads and the fallback without WebGL; its dome layers are drawn in `assets/main.js`. |
 | Lab photos | `index.html`, section `#lab`; images in `assets/lab/` (about 1800 px wide for the big tile, under 1100 px for the rest). Click opens a larger view. |
+| Paper figures | `index.html`, the "From recent papers" block at the end of `#lab`; images in `assets/papers/`. Use only openly licensed figures (CC BY, CC BY-NC; CC BY-NC-ND figures must stay uncropped and unaltered) and keep the citation and license link in each caption. |
 | Scroll animation | `assets/motion.js` and `assets/motion.css` (GSAP). The page works without them, and visitors who ask for reduced motion get none. |
 
 ## Interactive research figures

@@ -261,7 +261,7 @@
 
     /* ── Lab photos: tiles rise and unmask in a stagger ── */
     section($('#lab'), () => {
-      const tiles = $$('.mosaic figure');
+      const tiles = $$('.mosaic figure, .figs figure');
       if (!tiles.length) return;
       gsap.set(tiles, { opacity: 0, translate: at(0, 48), clipPath: 'inset(18% 0% 0% 0% round 18px)' });
       ScrollTrigger.batch(tiles, {

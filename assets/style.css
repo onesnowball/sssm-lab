@@ -277,6 +277,28 @@ canvas.snow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-e
   position: absolute; left: 12px; bottom: 12px; pointer-events: none;
   font: 600 13px/1 var(--display); color: #0a1622; background: rgba(255, 255, 255, .92); padding: 8px 11px; border-radius: 999px;
 }
+.figs-head { margin-top: clamp(56px, 7vw, 96px); }
+.figs-head h3 { font-size: clamp(26px, 2.6vw, 36px); margin-bottom: 18px; }
+.figs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(12px, 1.4vw, 18px); }
+.figs figure { margin: 0; display: flex; flex-direction: column; background: #fff; border-radius: 18px; overflow: hidden; box-shadow: 0 1px 0 rgba(14, 22, 32, .06), 0 24px 44px -32px rgba(14, 22, 32, .4); }
+.figs .zoom { display: block; width: 100%; height: clamp(200px, 21vw, 290px); padding: 18px; border: 0; background: #fff; cursor: zoom-in; }
+.figs .zoom:focus-visible { outline: 3px solid var(--red); outline-offset: -3px; border-radius: 18px; }
+.figs img { display: block; width: 100%; height: 100%; object-fit: contain; transition: transform .9s var(--ease); }
+.figs figure:hover img { transform: scale(1.03); }
+.figs .photo .zoom { padding: 0; }
+.figs .photo img { object-fit: cover; object-position: 50% 100%; }
+.figs figcaption { flex: 1; display: flex; flex-direction: column; gap: 6px; padding: 14px 18px 18px; border-top: 1px solid var(--line); }
+.figs .tag { align-self: flex-start; font: 600 12px/1 var(--display); padding: 6px 9px; border-radius: 999px; color: #0a1622; background: var(--c); }
+.figs figcaption b { font: 600 16.5px/1.35 var(--display); color: #0a1622; }
+.figs figcaption small { font-size: 13.5px; line-height: 1.45; color: var(--muted); }
+.figs figcaption a { color: var(--red-ink); }
+.lightbox img { background: #fff; }
+@media (max-width: 760px) {
+  .figs { grid-template-columns: minmax(0, 1fr); }
+  .figs .zoom { height: auto; padding: 14px; }
+  .figs .photo .zoom { padding: 0; }
+  .figs img { height: auto; }
+}
 .lightbox { padding: 0; border: 0; background: transparent; overflow: visible; max-width: none; max-height: none; }
 .lightbox::backdrop { background: rgba(6, 12, 20, .9); }
 .lightbox img { display: block; max-width: min(92vw, 1500px); max-height: 82vh; width: auto; height: auto; border-radius: 14px; }
