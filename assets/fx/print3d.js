@@ -2,7 +2,11 @@
    A gantry printer lays a rounded-rectangle wall bead by bead. Fresh material glows, then
    cures to grey. Illustrative model, not measured data: a layer's strength grows with its
    age, and the load on it is the weight of the layers above. Print faster than the layers
-   stiffen and the base squashes and bulges, then the wall buckles and slumps.
+   stiffen and the wall fails in one of two ways: a short wall on very young layers crushes
+   at the base (plastic collapse: the bottom layers squash, bulge and crack, and everything
+   above sinks into a squat mound); a taller wall that is still green buckles (the long front
+   wall bows in, tears at its corners, tips over about a hinge near its base and breaks into
+   blocks). Laid material behaves as a stiff paste throughout.
    Falls back to the 2D canvas figure (assets/fx/print.js, window.FX2D.print) whenever
    three.js or a WebGL context is unavailable, so the card is never blank. To keep the page
    inside the browser's WebGL budget, the renderer only exists while the card is near the
@@ -18,8 +22,6 @@ const TRAVEL = 0.93;        // share of a layer period spent extruding; the rest
 const C0 = 2.4;             // strength of a fresh layer, in layer weights
 const GAIN = 1.15 / T1;     // strength gained per second, in layer weights
 const COOL = 1.7;           // s, time constant of the fresh-to-grey colour
-const YIELD = 0.55;         // s, the base squashes and the wall leans this long before it breaks up
-const LEAN = 0.26;          // lean of the top layer at the end of that phase, scene units
 const SPEED_MIN = 0.5, SPEED_MAX = 3, SPEED_DEF = 1;
 
 /* geometry, scene units */
@@ -30,7 +32,8 @@ const OVER = 1.1;                       // beads overlap a little, so the layer 
 const NS = 144, NPR = 16, SE = 3.2;     // path samples per loop, profile vertices, profile superellipse exponent
 const R_RINGS = NS + 1, VPL = R_RINGS * NPR, IPL = NS * NPR * 6;
 const NOZ_GAP = 0.028;
-const GRAV = 7.0;                       // units/s^2 for the falling layers
+const GRAV = 7.0;                       // units/s^2 for falling pieces
+const BED_W = 2.9, BED_D = 2.06, BED_T = 0.07;
 const TAU = Math.PI * 2;
 
 const PRINT = 0, DONE = 1, COLLAPSE = 2, CLEAR = 3;
@@ -161,6 +164,9 @@ const PROF = (() => {
   return { px, py, nx, ny };
 })();
 
+// Texture v around the profile, mirrored at the outer and inner sides so it has no seam.
+const PROF_V = Float32Array.from({ length: NPR }, (_, j) => Math.abs(2 * j / NPR - 1) * 0.2);
+
 /* ── shaders ───────────────────────────────────────── */
 const HEAT_VERT_PARS = `
 uniform float uNow;
@@ -169,11 +175,16 @@ varying float vHeat;
 varying float vProfY;
 varying float vPulse;
 varying float vDanger;
+varying float vCrack;
+varying float vArcL;
+varying float vLayerF;
+varying float vSide;
 `;
 const BEAD_VERT_PARS = `
 uniform vec4 uL[${NL}];
 uniform vec4 uM[${NL}];
 uniform vec2 uLeanDir;
+uniform vec3 uBowDir;
 uniform vec4 uHead;
 uniform vec4 uHeadP;
 attribute vec4 aPath;
@@ -187,7 +198,8 @@ void beadCalc(out vec3 pos, out vec3 nrm) {
   vec4 P = aPath;
   if (abs(aLay.x - uHead.x) < 0.5 && aLay.z > uHead.y) P = uHeadP;
   float hw = ${HW0.toFixed(4)} + max(L.z - ${HW0.toFixed(4)}, 0.0) * (0.55 + 0.9 * aLay.y);
-  vec2 xz = P.xy + P.zw * (aProf.x * hw + M.x * aLay.y) + uLeanDir * L.w;
+  float bw = mix(1.0, max(dot(P.zw, uBowDir.xy), 0.0), uBowDir.z);
+  vec2 xz = P.xy + P.zw * (aProf.x * hw + M.x * aLay.y * bw) + uLeanDir * L.w;
   pos = vec3(xz.x, L.x + aProf.y * L.y, xz.y);
   vec2 n = normalize(vec2(aProf.z / hw, aProf.w / L.y));
   nrm = vec3(P.z * n.x, n.y, P.w * n.x);
@@ -206,6 +218,24 @@ varying float vHeat;
 varying float vProfY;
 varying float vPulse;
 varying float vDanger;
+varying float vCrack;
+varying float vArcL;
+varying float vLayerF;
+varying float vSide;
+float crackMask() {
+  // fine radial cracks: thin lines across the bead, aligned from layer to layer, opening in stages
+  if (vCrack < 0.002) return 0.0;
+  float s = vArcL * 34.0;
+  float cell = floor(s);
+  float h1 = fract(sin(cell * 12.9898) * 43758.5453);
+  float h2 = fract(sin((cell + vLayerF * 7.13) * 78.233) * 43758.5453);
+  float pos = 0.25 + 0.5 * h1 + 0.05 * sin(vProfY * 2.6 + cell * 1.3 + vLayerF * 1.7);
+  float d = abs(fract(s) - pos);
+  float w = fwidth(s);
+  float on = step(0.32, h2) * clamp((vCrack - 0.45 * h2) * 2.5, 0.0, 1.0);
+  float side = smoothstep(-0.5, 0.2, vSide + 0.7 * vProfY);
+  return on * side * (1.0 - smoothstep(0.5 * w + 0.004 * vCrack, 1.6 * w + 0.012 * vCrack, d));
+}
 vec3 heatRamp(float h) {
   if (h < 0.15) return mix(uRamp[0], uRamp[1], h / 0.15);
   if (h < 0.4) return mix(uRamp[1], uRamp[2], (h - 0.15) / 0.25);
@@ -218,6 +248,7 @@ const HEAT_FRAG_COLOR = `
 #include <color_fragment>
 float hGroove = smoothstep(0.6, 1.0, abs(vProfY));
 diffuseColor.rgb *= 1.0 - 0.5 * hGroove;
+diffuseColor.rgb *= 1.0 - 0.72 * crackMask();
 diffuseColor.rgb = mix(diffuseColor.rgb, heatRamp(vHeat) * (1.0 - 0.35 * hGroove), smoothstep(0.08, 0.75, vHeat) * 0.85);
 `;
 const HEAT_FRAG_ROUGH = `
@@ -339,12 +370,12 @@ function mount(el, THREE, RoomEnvironment) {
   /* ── simulation state (survives the renderer being released) ── */
   const tS = new Float64Array(NL), tE = new Float64Array(NL);
   const pr = new Float32Array(NL), sq = new Float32Array(NL), sq0 = new Float32Array(NL), sqC = new Float32Array(NL);
-  const u = new Float32Array(NL), lean = new Float32Array(NL), bow = new Float32Array(NL), pulse = new Float32Array(NL), danger = new Float32Array(NL);
+  const u = new Float32Array(NL), lean = new Float32Array(NL), bow = new Float32Array(NL), pulse = new Float32Array(NL), danger = new Float32Array(NL), crack = new Float32Array(NL);
   const zc = new Float32Array(NL), hh = new Float32Array(NL), hwL = new Float32Array(NL);
   let mode = PRINT, now = 0, clock = 0, k = 0, q = 0, nLaid = 1, tStop = 0, speed = SPEED_DEF, umax = 0, imax = 0;
   let headU = 0, nozX = 0, nozZ = -PB, nozH = 1, nozX0 = 0, nozZ0 = 0, nozH0 = 1, extr = 0, extrA = 0;
-  let doneT = 0, ct = 0, broke = false, stumpN = 1, failF = 0, leanX = 0, leanZ = 1;
-  let clearT = 0, clearDur = 0.95, clearTop = 1, clearStand = 0, clearFrom = PRINT, sinkY = 0;
+  let doneT = 0, ct = 0, failF = 0, leanX = 0, leanZ = 1;
+  let clearT = 0, clearDur = 0.95, clearTop = 1, clearBead = 0, clearGauge = 0, clearFrom = PRINT, sinkY = 0;
   let shk = 0, seed = 7, rnd = mulberry32(seed), moteAcc = 0;
   const po = {};                      // scratch for pathAt
 
@@ -363,20 +394,32 @@ function mount(el, THREE, RoomEnvironment) {
   };
   const heatAt = (t) => { const a = now - t; return a <= 0 ? 1 : Math.exp(-a / COOL); };
 
-  // Collapsed layers become soft strands: Verlet point chains that sag, drape and pile up on a
-  // height field holding the stump plus every strand already placed this substep.
-  const MAXN = 48, NPT = 36, REST = HW0 * 2.2;
-  const nX = new Float32Array(MAXN * NPT), nY = new Float32Array(MAXN * NPT), nZ = new Float32Array(MAXN * NPT);
-  const nOX = new Float32Array(MAXN * NPT), nOY = new Float32Array(MAXN * NPT), nOZ = new Float32Array(MAXN * NPT);
-  const nT = new Float32Array(MAXN * NPT);
-  const nVX = new Float32Array(NPT), nVY = new Float32Array(NPT), nVZ = new Float32Array(NPT);
-  const nC = new Uint8Array(MAXN), nLand = new Float32Array(MAXN);
-  const nTh = new Float32Array(MAXN), nHw = new Float32Array(MAXN), nRest = new Float32Array(MAXN), nBend = new Float32Array(MAXN);
-  let nN = 0, nTopY = 0, strandGen = 0;
-  const HC = 0.03, HX0 = -1.44, HZ0 = -1.02, HNX = 97, HNZ = 69;
-  const hf = new Float32Array(HNX * HNZ), hfL = new Float32Array(HNX * HNZ);
-  const XMIN = HX0 + 0.06, XMAX = HX0 + HNX * HC - 0.06, ZMIN = HZ0 + 0.06, ZMAX = HZ0 + HNZ * HC - 0.06;
-  const cellOf = (x, z) => clamp(((z - HZ0) / HC) | 0, 0, HNZ - 1) * HNX + clamp(((x - HX0) / HC) | 0, 0, HNX - 1);
+  // Ring tables of the toolpath (ring r sits at u = r / NS), for baking pieces of the wall.
+  const RX = new Float32Array(R_RINGS), RZ = new Float32Array(R_RINGS), RNX = new Float32Array(R_RINGS), RNZ = new Float32Array(R_RINGS);
+  const RTX = new Float32Array(R_RINGS), RTZ = new Float32Array(R_RINGS), RFL = new Float32Array(R_RINGS);
+  for (let r = 0; r < R_RINGS; r++) {
+    pathAt(r / NS, po);
+    RX[r] = po.x; RZ[r] = po.z; RNX[r] = po.nx; RNZ[r] = po.nz; RTX[r] = po.tx; RTZ[r] = po.tz; RFL[r] = po.flex;
+  }
+
+  // Collapse, in one of the two modes described for printed walls:
+  //  plastic collapse: the young bottom layers yield; they squash and bulge, everything above
+  //    sinks as one, and the wall ends as a squat, cracked mound;
+  //  elastic buckling: a tall wall that is still green loses stability; the long front wall bows
+  //    in at mid-height, tears at its corners, tips over about a hinge near its base and breaks
+  //    into blocks on the bed.
+  const PLASTIC = 1, BUCKLE = 2, T_PL = 1.15, T_BOW = 0.75;
+  const R_A = Math.ceil((STR + 2 * L_ARC + 2 * STZ) / PLEN * NS), R_B = Math.floor((3 * STR + 2 * L_ARC + 2 * STZ) / PLEN * NS);  // front straight
+  const AX_X = new THREE.Vector3(1, 0, 0);
+  let ccMode = 0, ccPhase = 0, phaseT = 0, impactAt = 0, hinge = 2, bowDirMix = 0;
+  let tipA = 0, tipW = 0, tipK = 1, tipLand = 1.6, hingeY = 0, hingeZ = 0, stumpTop = 0, stumpHw = HW0;
+  const pieces = [];
+  let panel = null, snap = null;
+  const _q = new THREE.Quaternion(), _ax = new THREE.Vector3(), _w = new THREE.Vector3(), _pt = { x: 0, z: 0 };
+  // crumbs knocked off at impact
+  const MAXC = 40;
+  const cP = new Float32Array(MAXC * 3), cV = new Float32Array(MAXC * 3), cR = new Float32Array(MAXC * 3), cW = new Float32Array(MAXC * 3), cS = new Float32Array(MAXC * 3);
+  const cOn = new Uint8Array(MAXC), cRest = new Uint8Array(MAXC);
 
   // Dust puffs where fallen layers hit.
   const MAXD = 48;
@@ -405,31 +448,41 @@ function mount(el, THREE, RoomEnvironment) {
     aTarr.fill(1e6); tDirtyAll = true;
     setRing(0, 0, now);
     headU = 0; extr = 0; sinkY = 0;
-    nN = 0; broke = false; umax = 0;
-    mOn.fill(0); dOn.fill(0);
+    umax = 0;
+    mOn.fill(0); dOn.fill(0); cOn.fill(0); crack.fill(0);
+    clearPieces();
+    ccMode = 0; ccPhase = 0; bowDirMix = 0; leanX = 0; leanZ = 0;
     shk = 0;
     seed = (seed + 1) | 0;
     rnd = mulberry32(seed * 9973);
     pathAt(0, po); nozX = po.x; nozZ = po.z; nozH = 1;
   }
 
-  function standCount() {
+  // Layers drawn by the bead mesh (after a buckling tip, the upper wall is in baked pieces) and
+  // layers shown on the stress gauge.
+  function beadLayers() {
     if (mode === PRINT) return nLaid;
     if (mode === DONE) return NL;
-    if (mode === COLLAPSE) return broke ? stumpN : nLaid;
-    return clearStand;
+    if (mode === COLLAPSE) return ccMode === BUCKLE && ccPhase >= 1 ? hinge : nLaid;
+    return clearBead;
+  }
+  function gaugeLayers() {
+    if (mode === DONE) return NL;
+    if (mode === CLEAR) return clearGauge;
+    return nLaid;
   }
 
   function computeStack(n) {
-    let y = 0;
+    let y = 0, top = 0;
     for (let i = 0; i < NL; i++) {
       const h = H0 * (1 - sq[i]);
       zc[i] = y + h * 0.5;
       hh[i] = h * 0.5 * OVER;
       hwL[i] = HW0 * (1 + 1.5 * sq[i]);
-      if (i < n) y += h;
+      y += h;
+      if (i === n - 1) top = y;
     }
-    return y;
+    return top;
   }
 
   function computeStress(n) {
@@ -527,11 +580,10 @@ function mount(el, THREE, RoomEnvironment) {
   function enterClear(dur) {
     if (mode === CLEAR) return;
     if (mode === PRINT) { tStop = now; coolHead(); }
-    clearStand = standCount();
+    clearBead = beadLayers();
+    clearGauge = gaugeLayers();
     clearFrom = mode;
-    let top = computeStack(clearStand);
-    if (broke && nN > 0) top = Math.max(top, nTopY);
-    clearTop = top + 0.04;
+    clearTop = computeStack(clearGauge) + 0.04;
     mode = CLEAR;
     clearT = 0;
     clearDur = dur;
@@ -560,228 +612,360 @@ function mount(el, THREE, RoomEnvironment) {
   function startCollapse(f) {
     coolHead();
     mode = COLLAPSE;
-    ct = 0;
-    broke = false;
+    ct = 0; phaseT = 0; ccPhase = 0; impactAt = 0;
     tStop = now;
     failF = f;
-    stumpN = clamp(f + 2, 1, Math.max(1, nLaid - 1));
-    for (let i = 0; i < NL; i++) {
-      sq0[i] = sq[i];
-      sqC[i] = i < stumpN ? Math.min(0.66, sq[i] + 0.3 * Math.max(0.35, 1 - 0.3 * Math.abs(i - f))) : sq[i];
-    }
-    const r = rnd();
-    if (r < 0.5) { leanX = 0; leanZ = 1; } else if (r < 0.75) { leanX = 1; leanZ = 0; } else { leanX = -1; leanZ = 0; }
     nozX0 = nozX; nozZ0 = nozZ; nozH0 = nozH;
     extr = 0;
-    if (!rm) shk = Math.min(0.02, shk + 0.006);
+    for (let i = 0; i < NL; i++) sq0[i] = sq[i];
+    // A tall wall that is still green loses stability before its base crushes (elastic
+    // buckling); a short wall on very young layers crushes at the base (plastic collapse).
+    if (nLaid >= 9 && f <= 3) startBuckle(); else startPlastic(f);
+    if (!rm) shk = Math.min(0.02, shk + 0.004);
   }
 
   function stepCollapse(dt) {
     ct += dt;
-    const ey = easeOut3(clamp(ct / YIELD, 0, 1)), ei = easeIn3(clamp(ct / YIELD, 0, 1));
-    const dg = (0.55 + 0.45 * Math.sin(ct * 18)) * sstep(0, 0.12, ct) * (1 - sstep(YIELD, YIELD + 1.4, ct));
-    for (let i = 0; i < stumpN; i++) {
-      sq[i] = lerp(sq0[i], sqC[i], ey); bow[i] = 0.022 * ey;
-      danger[i] = dg * Math.max(0.25, 1 - 0.35 * Math.abs(i - failF)) * 0.8;
-    }
-    const nF = Math.max(1, nLaid - stumpN);
-    for (let i = stumpN; i < nLaid; i++) {
-      const up = (i - stumpN + 1) / nF;
-      lean[i] = LEAN * (0.35 * ey + 0.65 * ei) * Math.pow(up, 1.3);
-      bow[i] = 0.08 * ey * Math.sin(Math.PI * Math.min(1, up * 0.9 + 0.1));
-    }
+    phaseT += dt;
     nozH = lerp(nozH0, NL + 2.2, easeOut3(clamp(ct / 0.6, 0, 1)));
-    if (!broke && ct >= YIELD) breakUp();
-    if (!broke) return;
-    const tb = ct - YIELD;
-    if (tb < 3.2) stepStrands(dt, tb);
-    if (tb > 3.9) enterClear(0.95);
+    // the failing layers pulse red until the motion is over
+    const end = ccMode === PLASTIC ? T_PL : (ccPhase === 2 ? impactAt : 1e9);
+    const dg = (0.55 + 0.45 * Math.sin(ct * 18)) * sstep(0, 0.12, ct) * (1 - sstep(end, end + 1.2, ct));
+    for (let i = 0; i < NL; i++) danger[i] = i < nLaid && i <= failF + 1 ? dg * Math.max(0.25, 1 - 0.35 * Math.abs(i - failF)) * 0.8 : 0;
+    if (ccMode === PLASTIC) stepPlastic(); else stepBuckle(dt);
   }
 
-  function breakUp() {
-    broke = true;
-    computeStack(nLaid);
-    // Height field of the stump, with rounded shoulders.
-    hf.fill(0);
-    const sTop = zc[stumpN - 1] + H0 * (1 - sq[stumpN - 1]) * 0.5;
-    let hwS = 0;
-    for (let i = 0; i < stumpN; i++) hwS = Math.max(hwS, hwL[i]);
-    hwS = HW0 + (hwS - HW0) * 1.2;
-    for (let j = 0; j < HNZ; j++) {
-      const z = HZ0 + (j + 0.5) * HC;
-      for (let i = 0; i < HNX; i++) {
-        const x = HX0 + (i + 0.5) * HC;
-        const d = Math.abs(sdPath(x, z)) / hwS;
-        if (d < 1) hf[j * HNX + i] = sTop - H0 * 0.5 * (1 - Math.sqrt(1 - d * d));
-      }
+  /* plastic collapse: the young base yields; everything above sinks with it */
+  function startPlastic(f) {
+    ccMode = PLASTIC;
+    bowDirMix = 0;
+    for (let i = 0; i < NL; i++) {
+      const d = Math.abs(i - f);
+      sqC[i] = i < nLaid ? Math.max(sq[i], Math.min(0.64, 0.22 + 0.42 * Math.exp(-d / 1.8))) : sq[i];
     }
-    hfL.set(hf);
-    nN = 0;
-    nTopY = 0;
-    strandGen++;
-    const nF = Math.max(1, nLaid - stumpN);
-    const h = 1 / 120;
-    const leanRate = LEAN * 0.65 * 3 / YIELD;     // d lean / dt at the end of the yield phase, top layer
-    for (let i = stumpN; i < nLaid && nN < MAXN - 4; i++) {
-      const laid = pr[i];
-      if (laid * PLEN < REST * 2) continue;
-      const up = (i - stumpN + 1) / nF;
-      const full = laid >= 1;
-      const r0 = rnd();
-      const np = !full ? (laid < 0.4 ? 1 : 2) : (r0 < 0.3 ? 2 : r0 < 0.8 ? 3 : 4);
-      const cuts = [];
-      if (full) {
-        const off = rnd();
-        for (let j = 0; j <= np; j++) cuts.push(off + (j + (j > 0 && j < np ? (rnd() - 0.5) * 0.4 : 0)) / np);
-      } else {
-        cuts.push(0);
-        if (np === 2) cuts.push(laid * (0.4 + 0.2 * rnd()));
-        cuts.push(laid);
-      }
-      const gapU = HW0 * 0.6 / PLEN;
-      const vLean = leanRate * Math.pow(up, 1.3);
-      for (let j = 0; j < np && nN < MAXN; j++) {
-        const ua = cuts[j] + (np > 1 || full ? gapU : 0), ub = cuts[j + 1] - (np > 1 || full ? gapU : 0);
-        const len = (ub - ua) * PLEN;
-        if (len < REST) continue;
-        const c = clamp(Math.round(len / REST) + 1, 3, NPT);
-        const n = nN++;
-        nC[n] = c;
-        nLand[n] = 0;
-        nTh[n] = H0 * (1 - sq[i]) * 0.98;
-        nHw[n] = hwL[i] * 0.96;
-        nRest[n] = len / (c - 1);
-        const um = ((ua + ub) * 0.5) % 1;
-        const hmid = heatAt(ringT(i, um));
-        nBend[n] = 0.06 + 0.16 * (1 - hmid);
-        // the whole strand drifts with the lean, plus a little outward from the tear
-        pathAt(um, po);
-        const sgn = rnd() < 0.78 ? 1 : -1;
-        const vOut = (0.12 + 0.22 * rnd()) * sgn;
-        const vx0 = leanX * vLean * (0.8 + 0.4 * rnd()) + po.nx * vOut + (rnd() - 0.5) * 0.06;
-        const vz0 = leanZ * vLean * (0.8 + 0.4 * rnd()) + po.nz * vOut + (rnd() - 0.5) * 0.06;
-        const ph = rnd() * TAU, amp = 0.04 + 0.08 * rnd();
-        const o = n * NPT;
-        for (let p = 0; p < c; p++) {
-          const f = p / (c - 1);
-          const uu = ua + (ub - ua) * f;
-          const uw = uu - Math.floor(uu);
-          pathAt(uw, po);
-          const x = po.x + po.nx * bow[i] * po.flex + leanX * lean[i];
-          const z = po.z + po.nz * bow[i] * po.flex + leanZ * lean[i];
-          const y = zc[i];
-          nX[o + p] = x; nY[o + p] = y; nZ[o + p] = z;
-          const vy = -rnd() * 0.05 - amp * Math.sin(ph + f * 5.5);
-          nOX[o + p] = x - vx0 * h; nOY[o + p] = y - vy * h; nOZ[o + p] = z - vz0 * h;
-          nT[o + p] = ringT(i, full ? uw : clamp(uu, 0, laid));
-        }
-      }
-    }
-    if (!rm) shk = Math.min(0.022, shk + 0.011);
-    strandsDirty = true;
+    const a = rnd() * TAU;
+    leanX = Math.cos(a); leanZ = Math.sin(a);
   }
 
-  // Verlet at ~120 Hz, resolved bottom-up against the height field so strands stack.
-  function stepStrands(dt, tb) {
-    const ns = Math.max(1, Math.ceil(dt * 120 - 1e-6)), h = dt / ns;
-    const gstep = GRAV * h * h;
-    const damp = tb > 2 ? 0.86 : tb > 1.4 ? 0.95 : 0.992;
-    let top = 0;
-    for (let s2 = 0; s2 < ns; s2++) {
-      hfL.set(hf);
-      for (let n = 0; n < nN; n++) {
-        const o = n * NPT, c = nC[n], th = nTh[n], rest = nRest[n], kb = nBend[n], half = th * 0.5;
-        for (let i = 0; i < c; i++) {
-          const q2 = o + i;
-          const vx = (nX[q2] - nOX[q2]) * damp, vy = (nY[q2] - nOY[q2]) * damp, vz = (nZ[q2] - nOZ[q2]) * damp;
-          nVX[i] = vx; nVY[i] = vy; nVZ[i] = vz;
-          nOX[q2] = nX[q2]; nOY[q2] = nY[q2]; nOZ[q2] = nZ[q2];
-          nX[q2] += vx; nY[q2] += vy - gstep; nZ[q2] += vz;
+  function stepPlastic() {
+    const p = clamp(phaseT / T_PL, 0, 1);
+    const e = 0.12 * p + 0.88 * p * p;            // stiff paste: creeps, gives way, stops dead
+    const cr = sstep(0.3, 0.9, p);
+    for (let i = 0; i < nLaid; i++) {
+      const d = Math.abs(i - failF);
+      sq[i] = lerp(sq0[i], sqC[i], e);
+      bow[i] = 0.05 * Math.exp(-d / 1.6) * e;
+      lean[i] = 0.02 * e * (i / nLaid);
+      crack[i] = cr * (0.3 + 0.7 * Math.exp(-d / 2.4));
+    }
+    if (p >= 1 && ccPhase === 0) { ccPhase = 1; if (!rm) shk = Math.min(0.02, shk + 0.007); }
+    if (phaseT > T_PL + 2.3) enterClear(0.95);
+  }
+
+  /* elastic buckling: the long front wall bows in, tears at its corners and tips over */
+  function startBuckle() {
+    ccMode = BUCKLE;
+    bowDirMix = 1;                                 // only the front wall bows
+    leanX = 0; leanZ = 0;
+    hinge = clamp(Math.max(failF + 2, nLaid - 10), 2, nLaid - 4);
+  }
+
+  function stepBuckle(dt) {
+    if (ccPhase === 0) {
+      // the front wall bows in at mid-height while the overloaded base squashes a little more
+      const p = clamp(phaseT / T_BOW, 0, 1), e = 0.3 * p + 0.7 * p * p;
+      const nP = nLaid - hinge;
+      for (let i = 0; i < nLaid; i++) {
+        if (i < hinge) { sq[i] = Math.min(0.66, sq0[i] + 0.1 * e); crack[i] = 0.5 * e; }
+        else { const h = (i - hinge + 0.5) / nP; bow[i] = -0.11 * e * (0.75 * Math.sin(Math.PI * h) + 0.45 * h); }
+      }
+      if (p >= 1) tipStart();
+    } else if (ccPhase === 1) {
+      // a fairly rigid panel falling about its hinge: theta'' = (3g / 2L) sin(theta)
+      const ns = 4, h = dt / ns;
+      for (let s = 0; s < ns && ccPhase === 1; s++) {
+        tipW += tipK * (Math.sin(tipA) + 0.06) * h;
+        tipA += tipW * h;
+        if (tipA >= tipLand) { tipA = tipLand; impact(); }
+      }
+      if (ccPhase === 1 && panel) panel.quat.setFromAxisAngle(AX_X, -tipA);
+    } else {
+      stepChunks(dt);
+      stepClods(dt);
+      if (phaseT > 2.6) enterClear(0.95);
+    }
+  }
+
+  function tipStart() {
+    takeSnap();
+    hingeY = zc[hinge] - H0 * (1 - sq[hinge]) * 0.5;
+    hingeZ = PB - (HW0 + Math.max(0, hwL[hinge] - HW0) * 0.55);
+    stumpTop = hingeY;
+    let hw = HW0;
+    for (let i = 0; i < hinge; i++) hw = Math.max(hw, hwL[i]);
+    stumpHw = HW0 + (hw - HW0) * 1.45;
+    // the rest of the wall stands, torn open at the front corners; the front wall becomes a panel
+    addPiece({ kind: 'u', la: hinge, lb: nLaid, ra: R_B, rb: R_A + NS, pivot: new THREE.Vector3() });
+    panel = addPiece({ kind: 'panel', la: hinge, lb: nLaid, ra: R_A, rb: R_B, pivot: new THREE.Vector3(0, hingeY, hingeZ) });
+    tipK = 3 * GRAV / (2 * (nLaid - hinge) * H0);
+    tipA = 0; tipW = 0.35;
+    tipLand = panel ? landAngle(panel) : 0;
+    ccPhase = 1; phaseT = 0;
+    if (!panel) impact();
+  }
+
+  // Angle at which the falling panel first meets the bed (or the back wall).
+  function landAngle(pc) {
+    const s = pc.samples, P = pc.pivot, back = -PB + HW0 + 0.02;
+    for (let a = 0.05; a < 2.4; a += 0.01) {
+      const c = Math.cos(a), sn = Math.sin(a);
+      for (let i = 0; i < s.length; i += 3) {
+        const y = s[i + 1], z = s[i + 2];
+        if (y * y + z * z < 0.0144) continue;
+        const wy = P.y + y * c + z * sn, wz = P.z - y * sn + z * c;
+        if (wy - ground(P.x + s[i], wz) <= 0.004 || wz < back) return a;
+      }
+    }
+    return 2.4;
+  }
+
+  // Impact: the panel breaks along layer interfaces and a few vertical cracks into blocks.
+  function impact() {
+    ccPhase = 2; phaseT = 0; impactAt = ct;
+    if (!panel) return;
+    const P = panel.pivot.clone(), w = tipW;
+    const base = new THREE.Matrix4().makeTranslation(P.x, P.y, P.z)
+      .multiply(new THREE.Matrix4().makeRotationX(-tipA))
+      .multiply(new THREE.Matrix4().makeTranslation(-P.x, -P.y, -P.z));
+    dropPiece(panel);
+    panel = null;
+    const nl = nLaid - hinge, groups = nl <= 5 ? 2 : 3;
+    const cutsL = [hinge];
+    for (let g = 1; g < groups; g++) cutsL.push(clamp(Math.round(hinge + nl * (g + (rnd() - 0.5) * 0.5) / groups), cutsL[g - 1] + 1, nLaid - (groups - g)));
+    cutsL.push(nLaid);
+    const span = R_B - R_A;
+    for (let g = 0; g < groups; g++) {
+      const nv = rnd() < 0.5 ? 1 : 2;
+      const cutsR = [R_A];
+      for (let c = 1; c <= nv; c++) cutsR.push(Math.round(R_A + span * (c + (rnd() - 0.5) * 0.6) / (nv + 1)));
+      cutsR.push(R_B);
+      for (let c = 0; c < cutsR.length - 1; c++) {
+        if (cutsR[c + 1] - cutsR[c] < 2) continue;
+        const pc = addPiece({ kind: 'chunk', la: cutsL[g], lb: cutsL[g + 1], ra: cutsR[c], rb: cutsR[c + 1], base });
+        if (!pc) continue;
+        // a little of the fall's momentum survives, plus some scatter
+        const rz = pc.pivot.z - P.z, ry = pc.pivot.y - P.y;
+        pc.vel.set((rnd() - 0.5) * 0.3, 0.06 + 0.1 * rnd() + Math.abs(w * rz) * 0.08, -w * ry * 0.1 + (rnd() - 0.5) * 0.2);
+        pc.ang.set((rnd() - 0.5) * 3.0, (rnd() - 0.5) * 0.9, (rnd() - 0.5) * 3.0);
+      }
+    }
+    // crumbs knocked off the broken edges, and dust where it hit
+    const ch = pieces.filter((p) => p.kind === 'chunk');
+    const pick = () => {
+      const pc = ch[(rnd() * ch.length) | 0], s = pc.samples, j = ((rnd() * (s.length / 3)) | 0) * 3;
+      _w.set(s[j], s[j + 1], s[j + 2]).add(pc.pos);
+      return _w;
+    };
+    if (ch.length) {
+      for (let i = 0; i < 26; i++) { const p = pick(); spawnClod(p.x, p.y, p.z); }
+      if (!rm) for (let i = 0; i < 20; i++) { const p = pick(); spawnDust(p.x, p.y + 0.04, p.z, 1.8); }
+    }
+    if (!rm) shk = Math.min(0.022, shk + 0.012);
+  }
+
+  function stepChunks(dt) {
+    for (const pc of pieces) {
+      if (pc.kind !== 'chunk' || pc.rest) continue;
+      pc.vel.y -= GRAV * dt;
+      pc.pos.addScaledVector(pc.vel, dt);
+      const wl = pc.ang.length();
+      if (wl > 1e-5) { _q.setFromAxisAngle(_ax.copy(pc.ang).divideScalar(wl), wl * dt); pc.quat.premultiply(_q).normalize(); }
+      const s = pc.samples;
+      let minD = 0;
+      for (let i = 0; i < s.length; i += 3) {
+        _w.set(s[i], s[i + 1], s[i + 2]).applyQuaternion(pc.quat).add(pc.pos);
+        const d = _w.y - ground(_w.x, _w.z);
+        if (d < minD) minD = d;
+      }
+      if (minD < 0) {
+        pc.pos.y -= minD;
+        if (pc.vel.y < 0) pc.vel.y *= -0.12;
+        pc.vel.x *= 0.8; pc.vel.z *= 0.8;
+        pc.ang.multiplyScalar(0.72);
+        if (pc.vel.lengthSq() < 0.0006 && pc.ang.lengthSq() < 0.004 && ++pc.restN > 5) pc.rest = true;
+      }
+      if (pushInside(pc.pos, stumpHw + 0.06)) { pc.vel.x *= 0.3; pc.vel.z *= 0.3; }
+    }
+  }
+
+  function spawnClod(x, y, z) {
+    let i = 0;
+    while (i < MAXC && cOn[i]) i++;
+    if (i >= MAXC) return;
+    cOn[i] = 1; cRest[i] = 0;
+    const o = i * 3, a = rnd() * TAU, v = 0.06 + 0.28 * rnd(), s = 0.011 + 0.02 * rnd();
+    cP[o] = x; cP[o + 1] = Math.max(0.02, y); cP[o + 2] = z;
+    cV[o] = Math.cos(a) * v; cV[o + 1] = 0.15 + 0.35 * rnd(); cV[o + 2] = Math.sin(a) * v;
+    cR[o] = rnd() * TAU; cR[o + 1] = rnd() * TAU; cR[o + 2] = rnd() * TAU;
+    cW[o] = (rnd() - 0.5) * 14; cW[o + 1] = (rnd() - 0.5) * 14; cW[o + 2] = (rnd() - 0.5) * 14;
+    cS[o] = s; cS[o + 1] = s * (0.6 + 0.4 * rnd()); cS[o + 2] = s * (0.7 + 0.5 * rnd());
+  }
+
+  function stepClods(dt) {
+    for (let i = 0; i < MAXC; i++) {
+      if (!cOn[i] || cRest[i]) continue;
+      const o = i * 3;
+      cV[o + 1] -= GRAV * dt;
+      cP[o] += cV[o] * dt; cP[o + 1] += cV[o + 1] * dt; cP[o + 2] += cV[o + 2] * dt;
+      cR[o] += cW[o] * dt; cR[o + 1] += cW[o + 1] * dt; cR[o + 2] += cW[o + 2] * dt;
+      const g = ground(cP[o], cP[o + 2]) + cS[o + 1];
+      if (cP[o + 1] < g) {
+        cP[o + 1] = g;
+        if (cV[o + 1] < 0) cV[o + 1] *= -0.25;
+        cV[o] *= 0.7; cV[o + 2] *= 0.7;
+        cW[o] *= 0.6; cW[o + 1] *= 0.6; cW[o + 2] *= 0.6;
+        if (cV[o] * cV[o] + cV[o + 1] * cV[o + 1] + cV[o + 2] * cV[o + 2] < 0.002) cRest[i] = 1;
+      }
+      _pt.x = cP[o]; _pt.z = cP[o + 2];
+      if (pushInside(_pt, stumpHw + 0.02)) { cP[o] = _pt.x; cP[o + 2] = _pt.z; cV[o] *= -0.3; cV[o + 2] *= -0.3; }
+    }
+  }
+
+  // Support under a point: the stump's top over the wall's footprint, else the bed (or the floor).
+  function ground(x, z) {
+    if (Math.abs(sdPath(x, z)) <= stumpHw) return stumpTop;
+    return Math.abs(x) <= BED_W / 2 && Math.abs(z) <= BED_D / 2 ? 0 : -BED_T;
+  }
+
+  // Keep a point inside the loop, at least lim from the toolpath.
+  function pushInside(p, lim) {
+    const sd = sdPath(p.x, p.z);
+    if (sd <= -lim) return false;
+    const e = 0.01, gx = sdPath(p.x + e, p.z) - sdPath(p.x - e, p.z), gz = sdPath(p.x, p.z + e) - sdPath(p.x, p.z - e);
+    const gl = Math.hypot(gx, gz) || 1;
+    p.x -= gx / gl * (sd + lim); p.z -= gz / gl * (sd + lim);
+    return true;
+  }
+
+  /* pieces of the wall, baked from the bead model into their own rigid meshes */
+  function takeSnap() {
+    computeStack(NL);
+    snap = { zc: zc.slice(), hh: hh.slice(), hw: hwL.slice(), bow: bow.slice(), lean: lean.slice(), pr: pr.slice(), lx: leanX, lz: leanZ, bdx: 0, bdz: 1, bdm: bowDirMix };
+  }
+
+  // CPU copy of the bead vertex shader (without the moving head ring).
+  function deformAt(sn, i, rr, j, P, N) {
+    const nx = RNX[rr], nz = RNZ[rr], fl = RFL[rr];
+    const hw = HW0 + Math.max(sn.hw[i] - HW0, 0) * (0.55 + 0.9 * fl);
+    const bw = lerp(1, Math.max(nx * sn.bdx + nz * sn.bdz, 0), sn.bdm);
+    const off = PROF.px[j] * hw + sn.bow[i] * fl * bw;
+    P[0] = RX[rr] + nx * off + sn.lx * sn.lean[i];
+    P[1] = sn.zc[i] + PROF.py[j] * sn.hh[i];
+    P[2] = RZ[rr] + nz * off + sn.lz * sn.lean[i];
+    let ax = PROF.nx[j] / hw, ay = PROF.ny[j] / sn.hh[i];
+    const l = Math.hypot(ax, ay) || 1;
+    ax /= l; ay /= l;
+    N[0] = nx * ax; N[1] = ay; N[2] = nz * ax;
+  }
+
+  // Runs of laid rings of layer i within ring range [ra, rb] (rb may pass NS: wraps past the seam).
+  function ringRuns(sn, i, ra, rb) {
+    const full = sn.pr[i] >= 1, lim = Math.floor(sn.pr[i] * NS);
+    const runs = [];
+    let s = -1;
+    for (let r = ra; r <= rb; r++) {
+      const rr = r > NS ? r - NS : r;
+      const ok = full || (rr <= lim && rr < NS);
+      if (ok && s < 0) s = r;
+      if ((!ok || r === rb) && s >= 0) { const e = ok ? r : r - 1; if (e > s) runs.push([s, e]); s = -1; }
+    }
+    return runs;
+  }
+
+  function addPiece(o) {
+    const pc = {
+      kind: o.kind, la: o.la, lb: o.lb, ra: o.ra, rb: o.rb, base: o.base || null, pivot: o.pivot || null,
+      pos: new THREE.Vector3(), quat: new THREE.Quaternion(), vel: new THREE.Vector3(), ang: new THREE.Vector3(),
+      rest: false, restN: 0, geo: null, samples: null, mesh: null,
+    };
+    if (!bake(pc)) return null;
+    pieces.push(pc);
+    return pc;
+  }
+
+  function dropPiece(pc) {
+    const i = pieces.indexOf(pc);
+    if (i >= 0) pieces.splice(i, 1);
+    if (pc.mesh) pc.mesh.removeFromParent();
+    if (pc.geo) pc.geo.dispose();
+    pc.mesh = null; pc.geo = null;
+  }
+
+  function clearPieces() {
+    while (pieces.length) dropPiece(pieces[pieces.length - 1]);
+    panel = null;
+  }
+
+  const _P = [0, 0, 0], _N = [0, 0, 0], _v = new THREE.Vector3(), _n = new THREE.Vector3(), _m3 = new THREE.Matrix3();
+  function bake(pc) {
+    const sn = snap, pos = [], nrm = [], aT = [], aPY = [], uv = [], idx = [];
+    const M = pc.base;
+    if (M) _m3.getNormalMatrix(M);
+    const push = (x, y, z, nx, ny, nz, t, py, u0, v0) => {
+      _v.set(x, y, z); _n.set(nx, ny, nz);
+      if (M) { _v.applyMatrix4(M); _n.applyMatrix3(_m3).normalize(); }
+      pos.push(_v.x, _v.y, _v.z); nrm.push(_n.x, _n.y, _n.z); aT.push(t); aPY.push(py); uv.push(u0, v0);
+    };
+    for (let i = pc.la; i < pc.lb; i++) {
+      for (const [a, b] of ringRuns(sn, i, pc.ra, pc.rb)) {
+        const v0 = pos.length / 3;
+        for (let r = a; r <= b; r++) {
+          const rr = r > NS ? r - NS : r, t = aTarr[i * VPL + rr * NPR];
+          for (let j = 0; j < NPR; j++) {
+            deformAt(sn, i, rr, j, _P, _N);
+            push(_P[0], _P[1], _P[2], _N[0], _N[1], _N[2], t, PROF.py[j], (rr / NS) * PLEN * 2.2, PROF_V[j] + i * 0.137);
+          }
         }
-        for (let it = 0; it < 4; it++) {
-          for (let i = 0; i < c - 1; i++) {
-            const a = o + i, b = a + 1;
-            const dx = nX[b] - nX[a], dy = nY[b] - nY[a], dz = nZ[b] - nZ[a];
-            const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6;
-            const corr = (d - rest) / d * 0.5;
-            nX[a] += dx * corr; nY[a] += dy * corr; nZ[a] += dz * corr;
-            nX[b] -= dx * corr; nY[b] -= dy * corr; nZ[b] -= dz * corr;
-          }
-          for (let i = 0; i < c - 2; i++) {
-            const a = o + i, b = a + 2;
-            const dx = nX[b] - nX[a], dy = nY[b] - nY[a], dz = nZ[b] - nZ[a];
-            const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6;
-            const corr = (d - 2 * rest) / d * 0.5 * kb;
-            nX[a] += dx * corr; nY[a] += dy * corr; nZ[a] += dz * corr;
-            nX[b] -= dx * corr; nY[b] -= dy * corr; nZ[b] -= dz * corr;
-          }
-          for (let i = 0; i < c; i++) {
-            const q2 = o + i;
-            if (nX[q2] < XMIN) nX[q2] = XMIN; else if (nX[q2] > XMAX) nX[q2] = XMAX;
-            if (nZ[q2] < ZMIN) nZ[q2] = ZMIN; else if (nZ[q2] > ZMAX) nZ[q2] = ZMAX;
-            const fl = hfL[cellOf(nX[q2], nZ[q2])] + half;
-            if (nY[q2] < fl) {
-              if (nOY[q2] >= fl - th * 0.25) nY[q2] = fl;      // landing from above
-              else {
-                // entered a taller column from the side: blocked, never lifted
-                nX[q2] = nOX[q2]; nZ[q2] = nOZ[q2];
-                const f2 = hfL[cellOf(nX[q2], nZ[q2])] + half;
-                if (nY[q2] < f2) nY[q2] = Math.min(f2, Math.max(nY[q2], nOY[q2]));
-              }
-            }
-          }
+        for (let q2 = 0; q2 < b - a; q2++) for (let j = 0; j < NPR; j++) {
+          const A = v0 + q2 * NPR + j, C = v0 + q2 * NPR + (j + 1) % NPR, B = A + NPR, D = C + NPR;
+          idx.push(A, C, B, B, C, D);
         }
-        let landed = false;
-        for (let i = 0; i < c; i++) {
-          const q2 = o + i;
-          const ground = hfL[cellOf(nX[q2], nZ[q2])];
-          if (nY[q2] <= ground + half + 0.002) {
-            landed = true;
-            // sticky paste: a little bounce, plenty of friction (more on the bed)
-            const keep = ground < 0.004 ? 0.55 : 0.9;
-            nOX[q2] = nX[q2] - nVX[i] * keep;
-            nOZ[q2] = nZ[q2] - nVZ[i] * keep;
-            if (nVY[i] < 0) nOY[q2] = nY[q2] + nVY[i] * 0.2;
-          }
-        }
-        if (landed && nLand[n] === 0) {
-          nLand[n] = 0.001;
-          if (!rm) {
-            const mi = o + (c >> 1);
-            for (let d = 0; d < 4; d++) spawnDust(nX[mi] + (Math.random() - 0.5) * nRest[n] * c * 0.5, nY[mi] - half * 0.5, nZ[mi] + (Math.random() - 0.5) * 0.1);
-          }
-          if (!rm) shk = Math.min(0.02, shk + 0.0035);
-        }
-        // splat this strand into the height field for the ones above it
-        const r = nHw[n], r2 = r * r, ri = Math.ceil(r / HC);
-        for (let i = 0; i < c; i++) {
-          const a = o + i, b = i < c - 1 ? a + 1 : a;
-          const segL = Math.hypot(nX[b] - nX[a], nZ[b] - nZ[a]);
-          const steps = i < c - 1 ? Math.max(1, Math.ceil(segL / (HC * 1.2))) : 1;
-          for (let s = 0; s < steps; s++) {
-            const f = s / steps;
-            const px = nX[a] + (nX[b] - nX[a]) * f, pz = nZ[a] + (nZ[b] - nZ[a]) * f, py = nY[a] + (nY[b] - nY[a]) * f;
-            const ci = ((px - HX0) / HC) | 0, cj = ((pz - HZ0) / HC) | 0;
-            const tp = py + half;
-            if (tp > top) top = tp;
-            for (let jj = Math.max(0, cj - ri); jj <= Math.min(HNZ - 1, cj + ri); jj++) {
-              const dz = HZ0 + (jj + 0.5) * HC - pz;
-              for (let ii = Math.max(0, ci - ri); ii <= Math.min(HNX - 1, ci + ri); ii++) {
-                const dx = HX0 + (ii + 0.5) * HC - px;
-                const d2 = dx * dx + dz * dz;
-                if (d2 > r2) continue;
-                const v = tp - half * (1 - Math.sqrt(1 - d2 / r2));
-                const idx = jj * HNX + ii;
-                if (v > hfL[idx]) hfL[idx] = v;
-              }
-            }
-          }
+        // broken ends: flat, slightly darker faces across the bead
+        for (const [r, sg] of [[a, -1], [b, 1]]) {
+          const rr = r > NS ? r - NS : r, t = aTarr[i * VPL + rr * NPR];
+          const tx = RTX[rr] * sg, tz = RTZ[rr] * sg;
+          const bw = lerp(1, Math.max(RNX[rr] * sn.bdx + RNZ[rr] * sn.bdz, 0), sn.bdm), off = sn.bow[i] * RFL[rr] * bw;
+          const c0 = pos.length / 3;
+          push(RX[rr] + RNX[rr] * off + sn.lx * sn.lean[i], sn.zc[i], RZ[rr] + RNZ[rr] * off + sn.lz * sn.lean[i], tx, 0, tz, t, 0.82, 0, 0);
+          for (let j = 0; j < NPR; j++) { deformAt(sn, i, rr, j, _P, _N); push(_P[0], _P[1], _P[2], tx, 0, tz, t, 0.82, 0, 0); }
+          for (let j = 0; j < NPR; j++) idx.push(c0, c0 + 1 + j, c0 + 1 + (j + 1) % NPR);
         }
       }
     }
-    for (let n = 0; n < nN; n++) if (nLand[n] > 0) nLand[n] = Math.min(1, nLand[n] + dt / 0.35);
-    nTopY = Math.max(top, nTopY * 0.98);
-    strandsDirty = true;
+    const nv = pos.length / 3;
+    if (!nv) return false;
+    if (!pc.pivot) {
+      let cx = 0, cy = 0, cz = 0;
+      for (let v = 0; v < nv; v++) { cx += pos[v * 3]; cy += pos[v * 3 + 1]; cz += pos[v * 3 + 2]; }
+      pc.pivot = new THREE.Vector3(cx / nv, cy / nv, cz / nv);
+    }
+    const pv = pc.pivot;
+    for (let v = 0; v < nv; v++) { pos[v * 3] -= pv.x; pos[v * 3 + 1] -= pv.y; pos[v * 3 + 2] -= pv.z; }
+    pc.pos.copy(pv);
+    const stride = Math.max(1, Math.floor(nv / 90));
+    const smp = [];
+    for (let v = 0; v < nv; v += stride) smp.push(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+    pc.samples = new Float32Array(smp);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('aT', new THREE.Float32BufferAttribute(aT, 1));
+    g.setAttribute('aPY', new THREE.Float32BufferAttribute(aPY, 1));
+    g.setIndex(idx);
+    orientIndex(g);
+    pc.geo = g;
+    return true;
   }
 
   function spawnMote(x, y, z, heat) {
@@ -797,13 +981,13 @@ function mount(el, THREE, RoomEnvironment) {
     mOn[i] = 1;
   }
 
-  function spawnDust(x, y, z) {
+  function spawnDust(x, y, z, size = 1) {
     const i = dHead;
     dHead = (dHead + 1) % MAXD;
-    const a = Math.random() * TAU, v = 0.12 + 0.25 * Math.random();
+    const a = Math.random() * TAU, v = (0.12 + 0.25 * Math.random()) * size;
     dX[i] = x; dY[i] = Math.max(0.01, y); dZ[i] = z;
-    dVX[i] = Math.cos(a) * v; dVZ[i] = Math.sin(a) * v; dVY[i] = 0.03 + 0.06 * Math.random();
-    dAge[i] = 0; dLife[i] = 0.8 + 0.6 * Math.random(); dS[i] = 0.08 + 0.06 * Math.random();
+    dVX[i] = Math.cos(a) * v; dVZ[i] = Math.sin(a) * v; dVY[i] = (0.05 + 0.08 * Math.random()) * size;
+    dAge[i] = 0; dLife[i] = 0.8 + 0.6 * Math.random(); dS[i] = (0.08 + 0.06 * Math.random()) * size;
     dOn[i] = 1;
   }
 
@@ -850,7 +1034,6 @@ function mount(el, THREE, RoomEnvironment) {
   let W = 0, H = 0, dpr = 1, small = false, narrow = false;
   let colX = 0, colW = 60, gW = 0, gX = 0, gdpr = 1, uiTop = 0, hintB = 34;
   let parX = 0, parY = 0, parTX = 0, parTY = 0;
-  let strandsDirty = false;
   const TARGET = { x: 0, y: 0.42, z: 0 };
   const tmpV = new THREE.Vector3();
 
@@ -922,7 +1105,7 @@ function mount(el, THREE, RoomEnvironment) {
       g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
     });
     // print bed: steel plate with a fine grid and the planned toolpath, dashed
-    const BED = { w: 2.9, d: 2.06, t: 0.07 };
+    const BED = { w: BED_W, d: BED_D, t: BED_T };
     const bedTex = canvasTex(1024, 728, (g, w, h) => {
       const ppu = w / BED.w;
       const X = (x) => (x + BED.w / 2) * ppu, Z = (z) => (z + BED.d / 2) * ppu;
@@ -998,6 +1181,7 @@ function mount(el, THREE, RoomEnvironment) {
       uL: { value: Array.from({ length: NL }, () => new THREE.Vector4(0, H0 / 2, HW0, 0)) },
       uM: { value: Array.from({ length: NL }, () => new THREE.Vector4()) },
       uLeanDir: { value: new THREE.Vector2(0, 1) },
+      uBowDir: { value: new THREE.Vector3(0, 1, 0) },
       uHead: { value: new THREE.Vector4(-10, 0, 0, 0) },
       uHeadP: { value: new THREE.Vector4() },
     };
@@ -1017,7 +1201,7 @@ function mount(el, THREE, RoomEnvironment) {
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\n' + HEAT_VERT_PARS + BEAD_VERT_PARS)
         .replace('#include <beginnormal_vertex>', 'vec3 bPos, bNrm;\nbeadCalc(bPos, bNrm);\nvec3 objectNormal = bNrm;\n' +
-          'vHeat = exp(-max(uNow - aT, 0.0) / uCool);\nvProfY = aProf.y;\nvPulse = uM[int(aLay.x + 0.5)].y;\nvDanger = uM[int(aLay.x + 0.5)].z;')
+          'vHeat = exp(-max(uNow - aT, 0.0) / uCool);\nvProfY = aProf.y;\nvPulse = uM[int(aLay.x + 0.5)].y;\nvDanger = uM[int(aLay.x + 0.5)].z;\nvCrack = uM[int(aLay.x + 0.5)].w;\nvArcL = aLay.z / ' + NS.toFixed(1) + ';\nvLayerF = aLay.x;\nvSide = aProf.x;')
         .replace('#include <begin_vertex>', 'vec3 transformed = bPos;');
       patchFrag(sh);
     };
@@ -1035,7 +1219,7 @@ function mount(el, THREE, RoomEnvironment) {
       Object.assign(sh.uniforms, U);
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\n' + HEAT_VERT_PARS + SOFT_VERT_PARS)
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHeat = exp(-max(uNow - aT, 0.0) / uCool);\nvProfY = aPY;\nvPulse = 0.0;\nvDanger = 0.0;');
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHeat = exp(-max(uNow - aT, 0.0) / uCool);\nvProfY = aPY;\nvPulse = 0.0;\nvDanger = 0.0;\nvCrack = 0.0;\nvArcL = 0.0;\nvLayerF = 0.0;\nvSide = 0.0;');
       patchFrag(sh);
     };
     mSoft.customProgramCacheKey = () => 'fx3d-print-soft';
@@ -1094,7 +1278,7 @@ function mount(el, THREE, RoomEnvironment) {
             aPath[v * 4] = po.x; aPath[v * 4 + 1] = po.z; aPath[v * 4 + 2] = po.nx; aPath[v * 4 + 3] = po.nz;
             aProf[v * 4] = PROF.px[j]; aProf[v * 4 + 1] = PROF.py[j]; aProf[v * 4 + 2] = PROF.nx[j]; aProf[v * 4 + 3] = PROF.ny[j];
             aLay[v * 3] = i; aLay[v * 3 + 1] = po.flex; aLay[v * 3 + 2] = r;
-            uv[v * 2] = (r / NS) * PLEN * 2.2; uv[v * 2 + 1] = PROF.py[j] * 0.06 + i * 0.137;
+            uv[v * 2] = (r / NS) * PLEN * 2.2; uv[v * 2 + 1] = PROF_V[j] + i * 0.137;
           }
         }
       }
@@ -1133,7 +1317,7 @@ function mount(el, THREE, RoomEnvironment) {
           pos.push(s, PROF.py[j] * c, PROF.px[j] * c);
           const nx = s, ny = PROF.ny[j] * c, nz = PROF.nx[j] * c, l = Math.hypot(nx, ny, nz) || 1;
           nrm.push(nx / l, ny / l, nz / l);
-          aPY.push(PROF.py[j]); uv.push(s * 0.1, PROF.py[j] * 0.06);
+          aPY.push(PROF.py[j]); uv.push(s * 0.1, PROF_V[j]);
         }
       }
       for (let r = 0; r < nr - 1; r++) for (let j = 0; j < NPR; j++) {
@@ -1154,25 +1338,13 @@ function mount(el, THREE, RoomEnvironment) {
     const capStart = new THREE.Mesh(capStartGeo, mSoft);
     for (const m of [capEnd, capStart]) { m.castShadow = true; m.receiveShadow = true; m.visible = false; work.add(m); }
 
-    // collapsed layers: one mesh for every strand, rebuilt each frame while they move
-    const MAXR = 1500;
-    const softGeo = geo(new THREE.BufferGeometry());
-    const sPos = new Float32Array(MAXR * NPR * 3), sNrm = new Float32Array(MAXR * NPR * 3);
-    const sT = new Float32Array(MAXR * NPR), sPY = new Float32Array(MAXR * NPR), sUV = new Float32Array(MAXR * NPR * 2);
-    const sIdx = new Uint32Array(MAXR * NPR * 6);
-    {
-      const mk = (a, n) => { const b = new THREE.BufferAttribute(a, n); b.setUsage(THREE.DynamicDrawUsage); return b; };
-      softGeo.setAttribute('position', mk(sPos, 3));
-      softGeo.setAttribute('normal', mk(sNrm, 3));
-      softGeo.setAttribute('aT', mk(sT, 1));
-      softGeo.setAttribute('aPY', mk(sPY, 1));
-      softGeo.setAttribute('uv', mk(sUV, 2));
-      softGeo.setIndex(mk(sIdx, 1));
-      softGeo.setDrawRange(0, 0);
-    }
-    const soft = new THREE.Mesh(softGeo, mSoft);
-    soft.castShadow = true; soft.receiveShadow = true; soft.frustumCulled = false; soft.visible = false;
-    work.add(soft);
+    // crumbs knocked off the broken wall
+    const clodGeo = geo(new THREE.IcosahedronGeometry(1, 0));
+    clodGeo.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(clodGeo.attributes.position.count).fill(-1e5), 1));
+    clodGeo.setAttribute('aPY', new THREE.BufferAttribute(new Float32Array(clodGeo.attributes.position.count), 1));
+    const clods = keep(new THREE.InstancedMesh(clodGeo, mSoft, MAXC));
+    clods.count = 0; clods.castShadow = true; clods.receiveShadow = true; clods.frustumCulled = false;
+    work.add(clods);
 
     // glow along the fresh bead, the hot nozzle tip, and heat motes: additive points
     const NG = 18, NPTS = NG + 2 + MAXM;
@@ -1202,7 +1374,7 @@ function mount(el, THREE, RoomEnvironment) {
       dustGeo.setAttribute('aSize', mk(duSize, 1));
       dustGeo.setDrawRange(0, 0);
     }
-    const dc = mix(P.conc, P.bg, 0.25);
+    const dc = mix(P.conc, P.ink, 0.15);
     const dustMat = keep(new THREE.ShaderMaterial({
       uniforms: { uTex: { value: glowTex }, uScale: { value: 300 }, uCol: { value: new THREE.Vector3(dc[0] / 255, dc[1] / 255, dc[2] / 255) } },
       vertexShader: DUST_VERT, fragmentShader: DUST_FRAG,
@@ -1263,7 +1435,7 @@ function mount(el, THREE, RoomEnvironment) {
     const BOUNDS = [];
     for (const x of [-PA - 0.08, PA + 0.1]) for (const y of [0, NL * H0 + 0.1]) for (const z of [-PB - 0.06, PB + 0.12]) BOUNDS.push(new THREE.Vector3(x, y, z));
 
-    S = { scene, camera, key, warm, U, work, bead, beadGeo, capEnd, capStart, soft, softGeo, sPos, sNrm, sT, sPY, sUV, sIdx, MAXR,
+    S = { scene, camera, key, warm, U, work, bead, beadGeo, capEnd, capStart, mSoft, clods,
       dust, dustGeo, dustMat, duPos, duA, duSize,
       pts, ptGeo, ptMat, gPos, gCol, gSize, NG, NPTS, bridge, carriage, head, stream, mStream, mLed, aoMat, BOUNDS, disposables, env: null,
       ledAcc: C3(P.acc), ledRed: C3(P.danger) };
@@ -1318,7 +1490,6 @@ function mount(el, THREE, RoomEnvironment) {
     el.insertBefore(cv, poster.nextSibling);
     layout();
     tDirtyAll = true;
-    strandsDirty = true;
     renderNow();
   }
 
@@ -1437,17 +1608,18 @@ function mount(el, THREE, RoomEnvironment) {
   }
 
   /* ── scene update from the state ───────────────────── */
-  const RINGS_C = new Float32Array((NPT * 2 + 8) * 4);   // scratch: smoothed strand centreline (x, y, z, t)
+  const _e = new THREE.Euler(), _q2 = new THREE.Quaternion(), _m4 = new THREE.Matrix4(), _p3 = new THREE.Vector3(), _s3 = new THREE.Vector3();
   function syncScene() {
     const U = S.U;
     U.uNow.value = now;
-    const n = standCount();
+    const n = beadLayers();
     computeStack(n);
     for (let i = 0; i < NL; i++) {
       U.uL.value[i].set(zc[i], hh[i], hwL[i], lean[i]);
-      U.uM.value[i].set(bow[i], pulse[i], danger[i], 0);
+      U.uM.value[i].set(bow[i], pulse[i], danger[i], crack[i]);
     }
     U.uLeanDir.value.set(leanX, leanZ);
+    U.uBowDir.value.set(0, 1, bowDirMix);
     // bead draw range: full layers plus the partial top one, whose leading ring follows the nozzle
     const topI = n - 1;
     const prt = topI >= 0 ? pr[topI] : 0;
@@ -1476,7 +1648,8 @@ function mount(el, THREE, RoomEnvironment) {
       const place = (m, uu, dir, t) => {
         pathAt(uu, po);
         const hw = HW0 + Math.max(0, hwL[i] - HW0) * (0.55 + 0.9 * po.flex);
-        m.position.set(po.x + po.nx * bow[i] * po.flex + leanX * lean[i], zc[i], po.z + po.nz * bow[i] * po.flex + leanZ * lean[i]);
+        const off = bow[i] * po.flex * lerp(1, Math.max(po.nz, 0), bowDirMix);
+        m.position.set(po.x + po.nx * off + leanX * lean[i], zc[i], po.z + po.nz * off + leanZ * lean[i]);
         m.rotation.set(0, Math.atan2(-po.tz * dir, po.tx * dir), 0);
         m.scale.set(capL, hh[i], hw);
         m.visible = true;
@@ -1487,10 +1660,27 @@ function mount(el, THREE, RoomEnvironment) {
       place(S.capStart, 0, -1, aTarr[i * VPL]);
     } else { S.capEnd.visible = false; S.capStart.visible = false; }
 
-    // fallen layers
-    const showSoft = broke && nN > 0 && (mode === COLLAPSE || (mode === CLEAR && clearFrom === COLLAPSE));
-    S.soft.visible = showSoft;
-    if (showSoft && strandsDirty) { buildStrands(); strandsDirty = false; }
+    // pieces of a buckled wall, and crumbs
+    for (const pc of pieces) {
+      if (!pc.mesh) {
+        const m = new THREE.Mesh(pc.geo, S.mSoft);
+        m.castShadow = true; m.receiveShadow = true;
+        S.work.add(m);
+        pc.mesh = m;
+      }
+      pc.mesh.position.copy(pc.pos);
+      pc.mesh.quaternion.copy(pc.quat);
+    }
+    let ci = 0;
+    for (let i = 0; i < MAXC; i++) {
+      if (!cOn[i]) continue;
+      const o = i * 3;
+      _q2.setFromEuler(_e.set(cR[o], cR[o + 1], cR[o + 2]));
+      _m4.compose(_p3.set(cP[o], cP[o + 1], cP[o + 2]), _q2, _s3.set(cS[o], cS[o + 1], cS[o + 2]));
+      S.clods.setMatrixAt(ci++, _m4);
+    }
+    S.clods.count = ci;
+    if (ci) S.clods.instanceMatrix.needsUpdate = true;
 
     S.work.position.y = -sinkY;
     S.aoMat.opacity = 0.75 * Math.min(1, Math.max(0, n - 1 + prt) / 3) * (1 - sstep(0, 0.5, sinkY / Math.max(0.01, clearTop)));
@@ -1565,7 +1755,7 @@ function mount(el, THREE, RoomEnvironment) {
       if (!dOn[i]) continue;
       const f = dAge[i] / dLife[i];
       S.duPos[di * 3] = dX[i]; S.duPos[di * 3 + 1] = dY[i]; S.duPos[di * 3 + 2] = dZ[i];
-      S.duA[di] = 0.32 * Math.sin(Math.PI * Math.sqrt(f)) * (1 - f);
+      S.duA[di] = 0.8 * Math.sin(Math.PI * Math.sqrt(f)) * (1 - f);
       S.duSize[di] = dS[i] * (1 + 2.2 * f);
       di++;
     }
@@ -1573,94 +1763,6 @@ function mount(el, THREE, RoomEnvironment) {
     if (di > 0) {
       S.dustGeo.setDrawRange(0, di);
       for (const nm of ['position', 'aA', 'aSize']) { const a = S.dustGeo.attributes[nm]; a.clearUpdateRanges(); a.addUpdateRange(0, di * a.itemSize); a.needsUpdate = true; }
-    }
-  }
-
-  // Tube meshes for the strands: Catmull-Rom smoothed centrelines, the bead profile swept along
-  // them, rounded ends; the profile flattens a little once a strand lands.
-  function buildStrands() {
-    const P3 = S.sPos, N3 = S.sNrm, ST = S.sT, SPY = S.sPY, SUV = S.sUV, IX = S.sIdx;
-    const PH = [Math.PI / 2, 1.05, 0.55];
-    let ring = 0, ii = 0;
-    const g = S.softGeo;
-    const rebuildIdx = g.userData.gen !== strandGen;
-    for (let n = 0; n < nN; n++) {
-      const o = n * NPT, c = nC[n];
-      const land = nLand[n];
-      const hw = nHw[n] * (1 + 0.16 * land), hhN = nTh[n] * 0.5 * OVER * (1 - 0.16 * land);
-      const m = 2 * c - 1;
-      if (ring + m + 6 > S.MAXR) break;
-      for (let i = 0; i < c; i++) {
-        const a = o + i, w0 = 2 * i * 4;
-        RINGS_C[w0] = nX[a]; RINGS_C[w0 + 1] = nY[a]; RINGS_C[w0 + 2] = nZ[a]; RINGS_C[w0 + 3] = nT[a];
-        if (i < c - 1) {
-          const i0 = o + Math.max(0, i - 1), i3 = o + Math.min(c - 1, i + 2), b = a + 1;
-          const w = (2 * i + 1) * 4;
-          RINGS_C[w] = 0.5625 * (nX[a] + nX[b]) - 0.0625 * (nX[i0] + nX[i3]);
-          RINGS_C[w + 1] = 0.5625 * (nY[a] + nY[b]) - 0.0625 * (nY[i0] + nY[i3]);
-          RINGS_C[w + 2] = 0.5625 * (nZ[a] + nZ[b]) - 0.0625 * (nZ[i0] + nZ[i3]);
-          RINGS_C[w + 3] = 0.5 * (nT[a] + nT[b]);
-        }
-      }
-      const r0 = ring;
-      let sx = 0, sz = 1, arc = 0;
-      const writeRing = (cx, cy, cz, tx, ty, tz, scl, off, capDir, t, arcV) => {
-        // frame: S horizontal and perpendicular to the tangent, U = T x S
-        let ax = tz, az = -tx;
-        const al = Math.hypot(ax, az);
-        if (al > 1e-4) { ax /= al; az /= al; sx = ax; sz = az; } else { ax = sx; az = sz; }
-        const ux = ty * az, uy = tz * ax - tx * az, uz = -ty * ax;
-        const ul = Math.hypot(ux, uy, uz) || 1;
-        const Ux = ux / ul, Uy = uy / ul, Uz = uz / ul;
-        const bx = cx + tx * off, by = cy + ty * off, bz = cz + tz * off;
-        const base = ring * NPR;
-        const sn = capDir ? Math.sqrt(Math.max(0, 1 - scl * scl)) : 0;
-        for (let j = 0; j < NPR; j++) {
-          const lx = PROF.px[j] * hw * scl, ly = PROF.py[j] * hhN * scl;
-          const v = (base + j) * 3;
-          P3[v] = bx + ax * lx + Ux * ly; P3[v + 1] = by + Uy * ly; P3[v + 2] = bz + az * lx + Uz * ly;
-          let nx = ax * PROF.nx[j] / hw + Ux * PROF.ny[j] / hhN, ny = Uy * PROF.ny[j] / hhN, nz = az * PROF.nx[j] / hw + Uz * PROF.ny[j] / hhN;
-          const nl = Math.hypot(nx, ny, nz) || 1;
-          nx = nx / nl * scl + tx * capDir * sn; ny = ny / nl * scl + ty * capDir * sn; nz = nz / nl * scl + tz * capDir * sn;
-          const nl2 = Math.hypot(nx, ny, nz) || 1;
-          N3[v] = nx / nl2; N3[v + 1] = ny / nl2; N3[v + 2] = nz / nl2;
-          if (rebuildIdx) { ST[base + j] = t; SPY[base + j] = PROF.py[j]; SUV[(base + j) * 2] = arcV; SUV[(base + j) * 2 + 1] = PROF.py[j] * 0.06 + n * 0.21; }
-        }
-        ring++;
-      };
-      const T = [0, 0, 0];
-      const tan = (w) => {
-        const a = Math.max(0, w - 1) * 4, b = Math.min(m - 1, w + 1) * 4;
-        const tx = RINGS_C[b] - RINGS_C[a], ty = RINGS_C[b + 1] - RINGS_C[a + 1], tz = RINGS_C[b + 2] - RINGS_C[a + 2];
-        const l = Math.hypot(tx, ty, tz) || 1;
-        T[0] = tx / l; T[1] = ty / l; T[2] = tz / l;
-      };
-      const capL = hw * 0.95;
-      tan(0);
-      for (const ph of PH) writeRing(RINGS_C[0], RINGS_C[1], RINGS_C[2], T[0], T[1], T[2], Math.cos(ph), -Math.sin(ph) * capL, -1, RINGS_C[3], 0);
-      for (let w = 0; w < m; w++) {
-        tan(w);
-        if (w > 0) arc += Math.hypot(RINGS_C[w * 4] - RINGS_C[(w - 1) * 4], RINGS_C[w * 4 + 2] - RINGS_C[(w - 1) * 4 + 2]);
-        writeRing(RINGS_C[w * 4], RINGS_C[w * 4 + 1], RINGS_C[w * 4 + 2], T[0], T[1], T[2], 1, 0, 0, RINGS_C[w * 4 + 3], arc * 2.2);
-      }
-      tan(m - 1);
-      const e = (m - 1) * 4;
-      for (let p = PH.length - 1; p >= 0; p--) writeRing(RINGS_C[e], RINGS_C[e + 1], RINGS_C[e + 2], T[0], T[1], T[2], Math.cos(PH[p]), Math.sin(PH[p]) * capL, 1, RINGS_C[e + 3], arc * 2.2);
-      if (rebuildIdx) {
-        for (let r = r0; r < ring - 1; r++) for (let j = 0; j < NPR; j++) {
-          const a = r * NPR + j, cc = r * NPR + (j + 1) % NPR, b = a + NPR, d = cc + NPR;
-          IX[ii++] = a; IX[ii++] = cc; IX[ii++] = b;
-          IX[ii++] = b; IX[ii++] = cc; IX[ii++] = d;
-        }
-      }
-    }
-    const nv = ring * NPR;
-    for (const nm of ['position', 'normal']) { const a = g.attributes[nm]; a.clearUpdateRanges(); a.addUpdateRange(0, Math.max(1, nv) * a.itemSize); a.needsUpdate = true; }
-    if (rebuildIdx) {
-      for (const nm of ['aT', 'aPY', 'uv']) { const a = g.attributes[nm]; a.clearUpdateRanges(); a.addUpdateRange(0, Math.max(1, nv) * a.itemSize); a.needsUpdate = true; }
-      g.index.clearUpdateRanges(); g.index.addUpdateRange(0, Math.max(1, ii)); g.index.needsUpdate = true;
-      g.setDrawRange(0, ii);
-      g.userData.gen = strandGen;
     }
   }
 
@@ -1680,7 +1782,7 @@ function mount(el, THREE, RoomEnvironment) {
     g.setTransform(gdpr, 0, 0, gdpr, 0, 0);
     g.clearRect(0, 0, gW, H);
     if (!S) return;
-    const n = standCount();
+    const n = gaugeLayers();
     const x0 = colX - gX, lim = x0 + colW * 0.8;
     const ax = PA + HW0, az = PB;
     const yGround = projY(ax, 0, az);
@@ -1753,12 +1855,11 @@ function mount(el, THREE, RoomEnvironment) {
     for (let guard = 0; guard < 12000; guard++) {
       update(dt);
       if (mode === PRINT && k === NL - 1 && q >= 0.5) break;
-      if (mode === COLLAPSE && broke && ct - YIELD > 1.6) break;
+      if (mode === COLLAPSE && ((ccMode === PLASTIC && phaseT > T_PL + 0.5) || (ccMode === BUCKLE && ccPhase === 2 && phaseT > 1.4))) break;
       if (mode === DONE || mode === CLEAR) break;
     }
     extrA = mode === PRINT ? 1 : 0;
     shk = 0;
-    strandsDirty = true;
     renderNow();
   }
 
@@ -1807,6 +1908,7 @@ function mount(el, THREE, RoomEnvironment) {
     observers.forEach((o) => o.disconnect());
     cleanups.forEach((f) => f());
     releaseRenderer(false);
+    clearPieces();
     if (S) S.disposables.forEach((d) => { try { d.dispose(); } catch (e) { /* ignore */ } });
     [poster, vig, gauge, hint, ui].forEach((nd) => nd.remove());
     delete el.dataset.fxMounted;
