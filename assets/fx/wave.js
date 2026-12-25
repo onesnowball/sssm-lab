@@ -971,7 +971,8 @@
         if (!el.dataset.fxMounted && (!el.dataset.fx3d || (stuck && el.dataset.fx3d === 'loading'))) mountOnce(el);
       }
     };
-    var arm = function () { setTimeout(function () { rescue(false); }, 1500); setTimeout(function () { rescue(true); }, 12000); };
+    // Only rescue a card the 3D module never claimed; a claimed card may wait in the setup queue.
+    var arm = function () { setTimeout(function () { rescue(false); }, 1500); };
     if (document.readyState === 'complete') arm(); else window.addEventListener('load', arm, { once: true });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

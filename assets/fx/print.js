@@ -1499,7 +1499,9 @@
     const rescue = (stuck) => nodes.forEach((el) => {
       if (!el.dataset.fxMounted && (!el.dataset.fx3d || (stuck && el.dataset.fx3d === 'loading'))) mountOnce(el);
     });
-    const arm = () => { setTimeout(() => rescue(false), 1500); setTimeout(() => rescue(true), 12000); };
+    // Only rescue a card the 3D module never claimed. A claimed card may wait its turn in the
+    // shared setup queue for a long time; the 3D module falls back to 2D itself if three.js fails.
+    const arm = () => { setTimeout(() => rescue(false), 1500); };
     if (document.readyState === 'complete') arm(); else window.addEventListener('load', arm, { once: true });
   } else {
     nodes.forEach(mountOnce);
