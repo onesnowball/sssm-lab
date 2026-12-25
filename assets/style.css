@@ -243,6 +243,21 @@ canvas.snow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-e
 .fx[data-fx="shake"] { --fx-accent: #ff5a5f; }
 .fx[data-fx="wave"] { --fx-accent: #2ee6d6; }
 .fx canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+/* Pre-rendered figures (assets/fx/fx-video.js): the poster is the video's first frame, the video
+   loops the offline render, and the live three.js canvas (.fx-live) fades in over it when woken. */
+.fx > .fx-poster, .fx > .fx-video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; pointer-events: none; }
+.fx > .fx-poster img, .fx > .fx-video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fx > .fx-video { background: transparent; }
+.fx canvas.fx-live { opacity: 0; transition: opacity .45s var(--ease); }
+.fx.is-live canvas.fx-live { opacity: 1; }
+/* while the live scene builds: a light sweeping along the card's top edge (clear of every card's controls) */
+.fx.is-waking::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; z-index: 3; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--fx-accent), transparent) no-repeat; background-size: 35% 100%;
+  animation: fx-sweep 1.1s var(--ease) infinite, fx-in .2s .3s both;
+}
+@keyframes fx-sweep { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+@keyframes fx-in { from { opacity: 0; } to { opacity: 1; } }
 .fx-hint { position: absolute; left: 14px; top: 12px; z-index: 2; font: 500 13px/1.25 var(--display); color: var(--fx-muted); pointer-events: none; max-width: calc(100% - 28px); }
 .fx-ui { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 2; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .fx-btn {

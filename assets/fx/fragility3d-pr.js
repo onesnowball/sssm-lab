@@ -15,10 +15,16 @@
    GTAO (half resolution, depth-aware blur and upsample) -> tilt-shift depth of field (separable,
    CoC-weighted gather) -> soft bloom (quarter-res gaussian) -> ACES filmic tone mapping, grade, lens fringing,
    vignette and grain. Geometry edges use 4x MSAA in the HDR buffer (cheaper and sharper than SMAA on tile GPUs).
-   GPU budget: the WebGL renderer exists only while the card is within about one viewport of the
-   screen; beyond about two it is disposed, its context released and a still stands in.
-   Falls back to the 2D canvas figure (assets/fx/fragility.js, window.FX2D.fragility) when three.js
-   or WebGL is unavailable, and to direct (un-post-processed) rendering without float targets.
+   Pre-rendered video (assets/fx/fx-video.js, tools/capture/): the card opens on a video of this very
+   scene playing an attract loop (DEMO below: the selected intensity slides back to calm, then a
+   synthetic earthquake builds the damage up again). The video holds only the 3D render; the curve
+   strip, the building tag, the slider and its readout stay live HTML over it, driven frame by frame
+   from the same deterministic loop, so they read exactly what the video shows. The WebGL scene is
+   built only when the visitor touches the card, replays the loop to the video's frame and fades in
+   over it; it plays on in step until the visitor takes a control. Without a video (or FXVideo) the
+   renderer exists only while the card is within about one viewport of the screen; beyond about two
+   it is disposed, its context released and a still stands in. When three.js or WebGL is unavailable
+   the video stays and the controls go; without float targets the scene renders without post.
    Setup never blocks the main thread for long: it waits its turn in the shared scheduler (fx-sched.js),
    decodes images off-thread, paints the street plan in a worker, and splits renderer creation, HDR
    parse, PMREM, texture uploads, async shader compiles and the first frame into separate chunks. */
@@ -69,6 +75,17 @@ const HDR_SUN_AZ = 0.2 * Math.PI, HDR_SUN_E = 9.0;
 
 const reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 const coarseMQ = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
+// Offline render for the pre-rendered video (tools/capture/): top quality at the capture's pixel ratio,
+// no film grain (it would only cost bitrate), no HUD (it stays live HTML over the video on the site).
+const CAP = window.__FX_CAPTURE || null;
+// Attract loop, cycle time in s: calm until `quake`, a synthetic record (seed 3, the live intro's) at
+// DEMO.I runs EV_DUR, the block holds its damage until `rampAt`, then the intensity slides back to 0
+// over `ramp` s. The video is one period starting at `start` (the poster: damage settled).
+const DEMO = { I: 0.6, quake: 0.7, rampAt: 10.3, ramp: 1.8, period: 12.5, start: 8.3 };
+const FPS = 60, DEMO_F = Math.round(DEMO.period * FPS);
+// The video is rendered at 640 x 400 (16:10 card) or 640 x 480 (4:3) CSS px; with a video the live
+// camera keeps that framing at every card size, so the live scene fades in exactly over the video.
+const VREF_W = 640;
 let uid = 0;
 
 if (NODES.length && ROOT.classList.contains('webgl')) boot();
@@ -83,7 +100,7 @@ async function boot() {
   try {
     THREE = await import('three');
   } catch (err) {
-    console.warn(LOG, 'three.js did not load; showing the 2D figure.', err);
+    console.warn(LOG, 'three.js did not load; no live figure.', err);
     NODES.forEach(fallback);
     return;
   }
@@ -92,11 +109,13 @@ async function boot() {
   for (const el of NODES) {
     if (el.dataset.fxMounted || el.__fxFragility) continue;
     try { mount(el, THREE, HDRLoader); }
-    catch (err) { console.warn(LOG, 'WebGL figure failed; showing the 2D figure.', err); fallback(el); }
+    catch (err) { console.warn(LOG, 'WebGL figure failed; no live figure.', err); fallback(el); }
   }
 }
 
 function fallback(el) {
+  // with a pre-rendered video the video stays (no 2D stand-in); only the live controls go
+  if (el._fxVideoOnly) { try { el._fxVideoOnly(); } catch (e) { /* ignore */ } return; }
   if (el._fx3dTeardown) { try { el._fx3dTeardown(); } catch (e) { /* ignore */ } }
   if (el.dataset.fx !== 'fragility') el.style.setProperty('--fx-accent', ACCENT);
   el.dataset.fx3d = 'fallback';
@@ -304,6 +323,14 @@ function makeRecord(seed) {
   let p = 0;
   for (let s = 0; s < N; s++) { ax[s] /= m; az[s] *= 0.45 / m; p = Math.max(p, Math.abs(ax[s])); pk[s] = p; }
   return { ax, az, pk, N };
+}
+const DEMO_REC = makeRecord(3);
+// The attract loop's intensity (the curve marker) at cycle time c; the quake's running peak, as live.
+function demoLevel(c) {
+  const q = c - DEMO.quake;
+  if (q < 0) return 0;
+  if (q < EV_DUR) return DEMO.I * DEMO_REC.pk[Math.min(DEMO_REC.N - 1, Math.floor(q * EV_RATE))];
+  return DEMO.I * (1 - smooth(DEMO.rampAt, DEMO.rampAt + DEMO.ramp, c));
 }
 const AMB_C = (() => {
   const r = mulberry32(77), n = 10, out = [];
@@ -1067,7 +1094,12 @@ function carGeometry(THREE) {
 /* ── one figure ────────────────────────────────────── */
 function mount(el, THREE, HDRLoader) {
   const id = ++uid;
-  let rm = !!(reduceMQ && reduceMQ.matches);
+  let rm = !CAP && !!(reduceMQ && reduceMQ.matches);
+  // With a pre-rendered video the video is the still: no poster canvas, no building on approach; the
+  // renderer is built when the visitor touches the card and fades in over the video.
+  const VID = !CAP && !!(window.FXVideo && window.FXVideo.has(el));
+  const vid = VID ? window.FXVideo.video(el) : null;
+  let wantLive = !VID, warm = false, revealed = false, noGL = false;
   const B = CITY.B, N = CITY.N;
   const cleanups = [];
   const on = (t, ev, fn, opt) => { t.addEventListener(ev, fn, opt); cleanups.push(() => t.removeEventListener(ev, fn, opt)); };
@@ -1148,22 +1180,33 @@ function mount(el, THREE, HDRLoader) {
       '.fx canvas.fx3d-stage:focus-visible{outline:2px solid var(--fx-ink);outline-offset:-4px;border-radius:20px}';
     document.head.appendChild(st);
   }
-  el.insertBefore(poster, el.firstChild);
-  el.append(vig, strip, tag, hint, ui);
+  if (!VID && !CAP) el.insertBefore(poster, el.firstChild);
+  // The capture holds the 3D render only: the scrim, the strip and the tag are live HTML on the site.
+  if (CAP) el.append(hint, ui);
+  else el.append(vig, strip, tag, hint, ui);
+  // Over the video the strip is not blurred (no per-video-frame backdrop pass); the blur returns live.
+  const STRIP_BLUR = strip.style.backdropFilter;
+  const stripBlur = (on) => { strip.style.backdropFilter = strip.style.webkitBackdropFilter = on ? STRIP_BLUR : 'none'; };
+  if (VID) stripBlur(false);
   el.dataset.fxMounted = '3d';
   el.dataset.fx3d = 'on';
 
   /* state (survives the renderer being released) */
   let I_user = I_START, I_disp = rm ? I_START : 0;
   let ev = null, evSeed = 0;
+  // attract loop (DEMO): on in the capture and, with a video, until the visitor takes a control
+  let demo = VID || !!CAP, demoT = DEMO.start;
   const Pk = new Float64Array(4), counts = new Int32Array(5);
   const ds = new Int8Array(N).fill(-1);
   const col = new Float32Array(N * 3);
   const ux = new Float64Array(N), vx = new Float64Array(N), uz = new Float64Array(N), vz = new Float64Array(N);
   const pulse = new Float32Array(N).fill(1);
   const lean = new Float32Array(N);
-  const rise = new Float32Array(N).fill(rm ? 1 : 0);
-  let introT = rm ? 9 : 0, introDone = rm, autoQuake = !rm, reveal = rm ? 1 : 0, seen = false;
+  // the intro (buildings rise, curves draw in, a first quake) plays only without a video: the video is
+  // the opening, and the attract loop replaces the intro quake
+  const noIntro = rm || demo;
+  const rise = new Float32Array(N).fill(noIntro ? 1 : 0);
+  let introT = noIntro ? 9 : 0, introDone = noIntro, autoQuake = !noIntro, reveal = noIntro ? 1 : 0, seen = false;
   let sel = CITY.sel, hov = -1, hovA = 0;
   let tPhys = 0, physAcc = 0, xb = 0, vb = 0;
   let parX = 0, parY = 0, parTX = 0, parTY = 0;
@@ -1176,7 +1219,21 @@ function mount(el, THREE, HDRLoader) {
   const CXp = new Float32Array(NSAMP + 1), CYp = [0, 1, 2, 3].map(() => new Float32Array(NSAMP + 1));
   let roText = '', btnText = '', tagState = -2, tagSel = -2, valText = '', ariaText = '', tagBelow = null, tagW = 120, tagH = 24, uiHc = 40;
   let drag = null, tap = null;
-  const perf = { n: 0, sum: 0, steps: 0 };           // frame-time governor
+  const perf = { ts: [], skip: 0, steps: 0, last: 0 };   // frame-time governor
+  const eff = { ao: true, bloom: true, dof: true, msaa: 0, shadow: 0 };   // effects the governor may drop
+  // the capture renders at its own pixel ratio with more AO and DOF samples and a sharper street plan;
+  // the shadow map stays at the live size so shadows keep the same softness in video and live scene
+  const CAP_TIER = CAP ? { dpr: CAP.dpr || 2, msaa: 4, ao: true, aoSteps: 8, dofTaps: 8, bloom: true, shadow: 2048, ground: 4096 } : null;
+  let tierCache = null, tierKey = '';
+  function tierNow() {
+    if (CAP_TIER) return CAP_TIER;
+    const k = tierName + '/' + eff.msaa + '/' + eff.shadow;
+    if (k !== tierKey) {
+      tierKey = k;
+      tierCache = Object.assign({}, TIERS[tierName], eff.msaa ? { msaa: eff.msaa } : null, eff.shadow ? { shadow: eff.shadow } : null);
+    }
+    return tierCache;
+  }
   for (let i = 0; i < N; i++) { const c = RAMP_LIN[0]; col[i * 3] = c[0]; col[i * 3 + 1] = c[1]; col[i * 3 + 2] = c[2]; }
 
   /* camera (plain JS object; kept while the renderer comes and goes) */
@@ -1198,23 +1255,32 @@ function mount(el, THREE, HDRLoader) {
     camera.lookAt(TARGET);
     camera.updateMatrixWorld();
   }
+  // The block fills the space between the strip and the controls. With a video the framing is worked
+  // out at the video's reference size, as the capture did, and the card shows that image scaled to
+  // cover (like the <video>, object-fit: cover), so the live scene lands exactly on the video.
   function frameCamera() {
-    camera.aspect = W / H;
+    uiHc = ui.offsetHeight || 40;
+    let w = W, h = H, sy = SY, sh = SH, uiH = uiHc, wd = wide;
+    if (VID) {
+      w = VREF_W; h = W / H > 1.45 ? 400 : 480;
+      sy = 38; sh = clamp(Math.round(h * 0.27), 96, 150); uiH = 40; wd = true;   // layoutHUD() at that size
+    }
+    camera.aspect = w / h;
     camera.clearViewOffset();
     placeCamera(AZ0, EL0);
     camera.updateProjectionMatrix();
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const p of BOUNDS) {
       tmpV.copy(p).project(camera);
-      const px = (tmpV.x * 0.5 + 0.5) * W, py = (0.5 - tmpV.y * 0.5) * H;
+      const px = (tmpV.x * 0.5 + 0.5) * w, py = (0.5 - tmpV.y * 0.5) * h;
       if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
     }
-    const uiH = uiHc = ui.offsetHeight || 40;
-    const rx0 = 6, rx1 = W - 6, ry1 = H - (uiH + 12) * (wide ? 0.62 : 0.75);
-    const ry0 = SY + SH + (wide ? 10 : 4);
+    const rx0 = 6, rx1 = w - 6, ry1 = h - (uiH + 12) * (wd ? 0.62 : 0.75);
+    const ry0 = sy + sh + (wd ? 10 : 4);
     const z = Math.max(0.2, Math.min((rx1 - rx0) / (x1 - x0), (ry1 - ry0) / (y1 - y0)));
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rcx = (rx0 + rx1) / 2, rcy = (ry0 + ry1) / 2;
-    camera.setViewOffset(W * z, H * z, cx * z - rcx, cy * z - rcy, W, H);
+    const s = Math.max(W / w, H / h), vw = W / s, vh = H / s;
+    camera.setViewOffset(w * z, h * z, cx * z - rcx + (w - vw) / 2, cy * z - rcy + (h - vh) / 2, vw, vh);
     camera.updateProjectionMatrix();
   }
 
@@ -1432,7 +1498,7 @@ function mount(el, THREE, HDRLoader) {
     const sc = key.shadow.camera;
     sc.left = -5.2; sc.right = 5.2; sc.top = 4.6; sc.bottom = -4.6; sc.near = 3; sc.far = 26;
     key.shadow.bias = -0.0004; key.shadow.normalBias = 0.012; key.shadow.radius = 2.4;
-    const ms = TIERS[tierName].shadow;
+    const ms = tierNow().shadow;
     key.shadow.mapSize.set(ms, ms);
     scene.add(key, key.target);
 
@@ -1664,7 +1730,7 @@ function mount(el, THREE, HDRLoader) {
         if (dead) return;
         releaseGL(false);
         if (lossTimes.length >= 3) { fallback(el); return; }
-        if (near) ensureGL();
+        if (near && !VID) ensureGL();                 // with a video: back to it until the next touch
       }, 0);
     };
     canvas.addEventListener('webglcontextlost', onLost);
@@ -1675,9 +1741,11 @@ function mount(el, THREE, HDRLoader) {
       if (post) {
         focusV.copy(TARGET).applyMatrix4(cam.matrixWorldInverse);
         params.focus = -focusV.z;
-        params.maxCoC = 6 * clamp(W / 600, 0.6, 1.15) * dpr * dprScale;   // same look at every card size
+        params.maxCoC = eff.dof ? 6 * clamp(W / 600, 0.6, 1.15) * dpr * dprScale : 0;   // same look at every card size
         params.time = rm ? 0 : time;
-        params.grain = tierName === 'low' ? 0.018 : 0.022;
+        params.grain = CAP ? 0 : tierName === 'low' ? 0.018 : 0.022;
+        params.ao = eff.ao;
+        params.bloom = eff.bloom ? 0.16 : 0;
         post.render(scene, cam, params);
       } else {
         renderer.setRenderTarget(null);
@@ -1711,7 +1779,7 @@ function mount(el, THREE, HDRLoader) {
   const bufSize = new THREE.Vector2();
   function sizeGL(g = gl) {
     if (!g || !W) return;
-    const tier = TIERS[tierName];
+    const tier = tierNow();
     g.renderer.setPixelRatio(dpr * dprScale);
     g.renderer.setSize(W, H, false);
     g.setTier(tier);
@@ -1730,26 +1798,27 @@ function mount(el, THREE, HDRLoader) {
     try {
       const a = await loadAssets();
       if (dead || !inFar) return;
-      const plan = await groundPlan(TIERS[tierName].ground, a);
+      const plan = await groundPlan(tierNow().ground, a);
       if (dead || !inFar) return;
       done = await slot(el);
       if (dead || !inFar || gl) return;
       g = await buildGL(a, plan);
-      if (g.failed) { g.dispose(); g = null; console.warn(LOG, 'shaders failed; showing the 2D figure.'); fallback(el); return; }
+      if (g.failed) { g.dispose(); g = null; console.warn(LOG, 'shaders failed; no live figure.'); fallback(el); return; }
       // the warm-up frame (shadow pass and every post pass) ran off-page inside buildGL; now swap the
       // canvas in for the poster and draw the first frame in the same task
       gl = g;
-      el.insertBefore(g.canvas, poster.nextSibling);
+      if (VID) g.canvas.classList.add('fx-live');      // hidden over the video until goLive()
+      el.insertBefore(g.canvas, VID ? vid.nextSibling : poster.nextSibling);
       sizeGL();
       updateCanvasLabel(true);
-      renderNow();
-      poster.style.visibility = 'hidden';
-      kick();
+      if (VID) { if (wantLive) goLive(); }
+      else { renderNow(); poster.style.visibility = 'hidden'; kick(); }
       // hold the scheduler slot until the GPU has finished the warm-up and this first frame
       await gpuIdle(g.renderer);
+      if (CAP && !dead) el.dataset.capLive = '1';
     } catch (err) {
       if (err === ABORT) return;
-      console.warn(LOG, 'could not create the WebGL figure; showing the 2D figure.', err);
+      console.warn(LOG, 'could not create the WebGL figure.', err);
       gl = null;
       fallback(el);
     } finally {
@@ -1761,7 +1830,7 @@ function mount(el, THREE, HDRLoader) {
   function releaseGL(snapshot) {
     if (!gl) return;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
-    if (snapshot && W) {
+    if (snapshot && W && !VID) {
       try {
         renderNow();
         poster.width = gl.canvas.width; poster.height = gl.canvas.height;
@@ -1774,8 +1843,9 @@ function mount(el, THREE, HDRLoader) {
     if (document.activeElement === g.canvas) el.focus && el.focus();
     g.dispose();
     releasing = false;
-    poster.style.visibility = posterValid ? 'visible' : 'hidden';
+    if (!VID) poster.style.visibility = posterValid ? 'visible' : 'hidden';
     hov = -1; hovA = 0;
+    if (VID) backToVideo();
   }
 
   /* HUD layout */
@@ -1927,7 +1997,7 @@ function mount(el, THREE, HDRLoader) {
     if (!w || !h) return;
     W = w; H = h;
     tierName = W < 560 || (coarseMQ && coarseMQ.matches) ? 'low' : 'high';
-    dpr = Math.min(TIERS[tierName].dpr, window.devicePixelRatio || 1);
+    dpr = CAP_TIER ? CAP_TIER.dpr : Math.min(TIERS[tierName].dpr, window.devicePixelRatio || 1);
     layoutHUD();
     frameCamera();
     sizeGL();
@@ -1983,8 +2053,9 @@ function mount(el, THREE, HDRLoader) {
       gx = I_disp * G * AMB * sx * env; gz = I_disp * G * AMB * 0.45 * sz * env;
     }
     tPhys += h;
+    // the ground plate shakes with an earthquake record only; idle sway moves the buildings alone
     const wb = TAU * 2.2;
-    const ab = -wb * wb * xb - 2 * 0.7 * wb * vb - gx;
+    const ab = -wb * wb * xb - 2 * 0.7 * wb * vb - (ev ? gx : 0);
     vb += ab * h; xb += vb * h;
     for (let i = 0; i < N; i++) {
       const w = B[i].w0, c = 2 * ZETA * w, k = w * w;
@@ -1994,7 +2065,8 @@ function mount(el, THREE, HDRLoader) {
   }
 
   function advance(dt) {
-    if (!introDone && seen) {
+    if (demo) demoStep(dt);
+    else if (!introDone && seen) {
       introT += dt;
       let all = true;
       for (let i = 0; i < N; i++) { const v = easeOut(clamp((introT - B[i].delay) / 0.75, 0, 1)); rise[i] = v; if (v < 1) all = false; }
@@ -2002,7 +2074,7 @@ function mount(el, THREE, HDRLoader) {
       stripDirty = true;
       if (all && reveal >= 1) introDone = true;
     }
-    if (autoQuake && introT > 1.15) startQuake(true);
+    if (autoQuake && !demo && introT > 1.15) startQuake(true);
     if (!rm) {
       physAcc += dt;
       let n = 0;
@@ -2014,8 +2086,8 @@ function mount(el, THREE, HDRLoader) {
       ev.pkNow = ev.pk[i];
       if (i >= ev.N - 1) ev.done = true;
     }
-    if (ev) { I_disp = I_user * ev.pkNow; range.value = I_disp.toFixed(2); }
-    if (ev && ev.done) endQuake();
+    if (ev && !ev.demo) { I_disp = I_user * ev.pkNow; range.value = I_disp.toFixed(2); }
+    if (ev && ev.done && !ev.demo) endQuake();
     updateModel(!rm);
     const e = rm ? 1 : 1 - Math.exp(-dt / 0.05), el2 = rm ? 1 : 1 - Math.exp(-dt / 0.35);
     for (let i = 0; i < N; i++) {
@@ -2027,7 +2099,8 @@ function mount(el, THREE, HDRLoader) {
     const hg = hov >= 0 && hov !== sel ? 1 : 0;
     hovA += (hg - hovA) * (1 - Math.exp(-dt / 0.1));
     if (Math.abs(hovA - hg) < 0.01) hovA = hg;
-    if (!rm) {
+    // parallax holds still over the video and while the live scene fades in over it
+    if (!rm && !(VID && (!revealed || performance.now() < parHold))) {
       parX += (parTX - parX) * (1 - Math.exp(-dt / 0.4));
       parY += (parTY - parY) * (1 - Math.exp(-dt / 0.4));
       if (Math.abs(parX - parTX) < 1e-3) parX = parTX;
@@ -2038,6 +2111,7 @@ function mount(el, THREE, HDRLoader) {
 
   function busy() {
     if (dead || !gl) return false;
+    if (demo) return true;
     if (!introDone && !seen) return false;
     if (!introDone || autoQuake || ev || drag) return true;
     if (!rm && I_disp > 0.004) return true;
@@ -2080,10 +2154,20 @@ function mount(el, THREE, HDRLoader) {
     ring.material.color.setRGB(col[i * 3] * k, col[i * 3 + 1] * k, col[i * 3 + 2] * k);
   }
 
+  // the tag's anchor: just above the roof of building i as drawn (sway, residual lean, ground shift)
+  function tagAnchor(i, out) {
+    const b = B[i];
+    const sx = rm ? 0 : drawnDrift(ux[i], b), sz = rm ? 0 : drawnDrift(uz[i], b);
+    return out.set(b.x + sx + lean[i] * b.lx * b.h + (rm ? 0 : clamp(xb * 0.6, -0.05, 0.05)), b.h + 0.04, b.z + sz + lean[i] * b.lz * b.h);
+  }
   function updateTag() {
     if (!W) return;
     const i = hov >= 0 && hovA > 0.5 ? hov : sel;
-    const b = B[i], s = Math.max(0, ds[i]);
+    tagLabel(i);
+    placeTag(tagAnchor(i, tmpV), rise[i]);
+  }
+  function tagLabel(i) {
+    const s = Math.max(0, ds[i]);
     if (s !== tagState || i !== tagSel) {
       tagState = s; tagSel = i;
       const c = RAMP[s];
@@ -2094,9 +2178,11 @@ function mount(el, THREE, HDRLoader) {
       tagW = tag.offsetWidth || 120; tagH = tag.offsetHeight || 24;
       updateCanvasLabel();
     }
-    const sx = rm ? 0 : drawnDrift(ux[i], b), sz = rm ? 0 : drawnDrift(uz[i], b);
-    tmpV.set(b.x + sx + lean[i] * b.lx * b.h + (rm ? 0 : clamp(xb * 0.6, -0.05, 0.05)), b.h + 0.04, b.z + sz + lean[i] * b.lz * b.h).project(camera);
-    const px = (tmpV.x * 0.5 + 0.5) * W, py = (0.5 - tmpV.y * 0.5) * H;
+  }
+  // p: the anchor in world space (overwritten)
+  function placeTag(p, riseI) {
+    p.project(camera);
+    const px = (p.x * 0.5 + 0.5) * W, py = (0.5 - p.y * 0.5) * H;
     const left = px + tagW + 6 > W;
     if (left !== tagBelow) {
       tagBelow = left;
@@ -2106,7 +2192,7 @@ function mount(el, THREE, HDRLoader) {
     }
     const cy = clamp(py, SY + SH + 4 + tagH / 2, H - uiHc - 14 - tagH / 2);
     tag.style.transform = 'translate(' + px.toFixed(1) + 'px,' + cy.toFixed(1) + 'px) translate(' + (left ? '-100%' : '0') + ',-50%)';
-    const a = rise[i] < 0.95 ? '0' : '1';
+    const a = riseI < 0.95 ? '0' : '1';
     if (tag.style.opacity !== a) tag.style.opacity = a;
   }
 
@@ -2125,12 +2211,14 @@ function mount(el, THREE, HDRLoader) {
     const vt = v + ' g peak ground acceleration. Illustrative model: ' +
       Array.from(counts, (n, k) => n + ' ' + SPOKEN[k]).join(', ') + ' of ' + N + ' buildings.';
     if (vt !== valText) { valText = vt; range.setAttribute('aria-valuetext', vt); }
-    const bt = ev ? 'Stop' : wide ? 'Run earthquake' : 'Quake';
+    // over the video the button always offers a fresh earthquake (pressing it starts one)
+    const quaking = !!ev && !hudFromVideo();
+    const bt = quaking ? 'Stop' : wide ? 'Run earthquake' : 'Quake';
     if (bt !== btnText) {
       btnText = bt;
       btn.textContent = bt;
-      btn.className = ev ? 'fx-btn ghost' : 'fx-btn';
-      btn.setAttribute('aria-label', ev ? 'Stop the earthquake' : 'Run a synthetic earthquake at the selected intensity');
+      btn.className = quaking ? 'fx-btn ghost' : 'fx-btn';
+      btn.setAttribute('aria-label', quaking ? 'Stop the earthquake' : 'Run a synthetic earthquake at the selected intensity');
     }
   }
 
@@ -2144,33 +2232,48 @@ function mount(el, THREE, HDRLoader) {
       placeRing(gl.hring, hov !== sel ? hov : -1, hovA * 0.6);
       gl.draw(camera, frameClock);
     }
+    if (CAP) return;                                 // the capture holds the 3D render only
+    if (hudFromVideo()) { videoHUD(lastVK); return; }
     updateTag();
     if (stripDirty) drawStrip();
     updateUI();
   }
 
-  // frame-time governor: if animation runs persistently below ~22 fps, render fewer pixels (two steps at
-  // most). A 30 fps cap (low-power mode, background throttling) stays above the threshold.
+  // Adaptive quality: when the median frame interval over about a second is above 22 ms, step down
+  // without rebuilding the context: fewer pixels first, then the costlier effects.
+  const STEPS = [
+    () => { dprScale = 0.8; },
+    () => { dprScale = 0.66; },
+    () => { eff.ao = false; eff.shadow = 1024; },
+    () => { eff.bloom = false; eff.msaa = 2; },
+    () => { eff.dof = false; dprScale = 0.5; },
+  ];
   function govern(dtMs) {
-    if (dtMs > 150 || perf.steps >= 2) return;
-    perf.n++; perf.sum += dtMs;
-    if (perf.n < 90) return;
-    const avg = perf.sum / perf.n;
-    perf.n = 0; perf.sum = 0;
-    if (avg > 45) {
-      perf.steps++;
-      dprScale = perf.steps === 1 ? 0.8 : 0.66;
-      console.info(LOG, 'frames averaging ' + avg.toFixed(1) + ' ms; rendering at ' + Math.round(dprScale * 100) + '% resolution.');
-      sizeGL();
-    }
+    if (perf.steps >= STEPS.length) return;
+    if (perf.skip > 0) { perf.skip--; return; }
+    if (dtMs > 150) { perf.ts.length = 0; return; }      // a hitch or a background tab, not a trend
+    perf.ts.push(dtMs);
+    if (perf.ts.length < 60) return;
+    perf.ts.sort((a, b) => a - b);
+    const med = perf.ts[perf.ts.length >> 1];
+    perf.ts.length = 0;
+    if (med <= 22) return;
+    // no gain from the last step: the frame rate is capped (battery saver, a 30 Hz display), not the GPU
+    if (perf.last && med > perf.last * 0.97) { perf.steps = STEPS.length; return; }
+    perf.last = med;
+    STEPS[perf.steps++]();
+    perf.skip = 20;                                       // let the new settings settle first
+    console.info(LOG, 'median frame ' + med.toFixed(1) + ' ms; quality step ' + perf.steps + '/' + STEPS.length + '.');
+    sizeGL();
   }
 
   function frameLoop(now) {
     raf = 0;
-    if (dead || !gl) return;
+    if (dead || !gl || (VID && !revealed)) return;
     if (!onScreen || !docVisible) { lastT = 0; return; }
-    let dt = lastT ? (now - lastT) / 1000 : 1 / 60;
-    if (lastT) govern(now - lastT);
+    // the capture steps exactly one video frame per frame, as the replay in demoSeek() does
+    let dt = CAP ? 1 / FPS : lastT ? (now - lastT) / 1000 : 1 / 60;
+    if (lastT && !CAP) govern(now - lastT);
     lastT = now;
     dt = clamp(dt, 0, 0.05);
     advance(dt);
@@ -2179,14 +2282,173 @@ function mount(el, THREE, HDRLoader) {
     else lastT = 0;
   }
   function kick() {
-    if (!raf && !dead && gl && onScreen && docVisible && W) {
+    if (!raf && !dead && gl && onScreen && docVisible && W && (!VID || revealed)) {
       if (busy()) { lastT = 0; raf = requestAnimationFrame(frameLoop); }
       else renderNow();
     }
   }
 
+  /* ── attract loop (the pre-rendered video, and the live scene until the visitor takes over) ── */
+  const demoEv = (t, pkNow) => ({ ax: DEMO_REC.ax, az: DEMO_REC.az, pk: DEMO_REC.pk, N: DEMO_REC.N, t, pkNow, done: false, demo: true });
+  // the loop's script for one step: calm, the quake, the hold, the slide back to calm
+  function demoStep(dt) {
+    demoT += dt;
+    if (demoT >= DEMO.period - 1e-6) { demoT = Math.max(0, demoT - DEMO.period); tPhys = 0; }
+    const q = demoT - DEMO.quake;
+    if (q >= 0 && q < EV_DUR) { if (!ev || !ev.demo) ev = demoEv(q, 0); }
+    else if (ev) ev = null;
+    I_disp = demoLevel(demoT);
+    I_user = ev ? DEMO.I : I_disp;
+    if (revealed) range.value = I_disp.toFixed(2);
+  }
+  function snapState() {
+    return {
+      ux: ux.slice(), vx: vx.slice(), uz: uz.slice(), vz: vz.slice(), col: col.slice(), lean: lean.slice(), pulse: pulse.slice(),
+      xb, vb, tPhys, physAcc, demoT, evT: ev ? ev.t : -1, evPk: ev ? ev.pkNow : 0, evDone: ev ? ev.done : false, I_disp, I_user,
+    };
+  }
+  function loadState(S) {
+    ux.set(S.ux); vx.set(S.vx); uz.set(S.uz); vz.set(S.vz); col.set(S.col); lean.set(S.lean); pulse.set(S.pulse);
+    xb = S.xb; vb = S.vb; tPhys = S.tPhys; physAcc = S.physAcc; demoT = S.demoT;
+    ev = S.evT >= 0 ? Object.assign(demoEv(S.evT, S.evPk), { done: S.evDone }) : null;
+    I_disp = S.I_disp; I_user = S.I_user;
+    updateModel(false);
+    stripDirty = true; tagState = -2;
+  }
+  // S0: the state the video starts from (one step before its first frame), in the loop's periodic
+  // motion; TAGP: where the tag sits on every video frame.
+  let S0 = null, TAGP = null;
+  function demoPrepare() {
+    if (S0) return;
+    const keep = demo, keepRM = rm, px = parX, py = parY;
+    demo = true; rm = false;
+    ux.fill(0); vx.fill(0); uz.fill(0); vz.fill(0); xb = vb = 0; tPhys = 0; physAcc = 0; demoT = 0; ev = null;
+    I_disp = I_user = 0; updateModel(false);
+    for (let i = 0; i < N; i++) { col.set(RAMP_LIN[ds[i]], i * 3); lean[i] = LEAN[ds[i]]; pulse[i] = 1; }
+    // two cycles from rest settle every oscillator into the loop (the slowest decays ~30x per cycle)
+    const dt = 1 / FPS;
+    for (let n = Math.round((2 * DEMO.period + DEMO.start) * FPS); n > 0; n--) advance(dt);
+    S0 = snapState();
+    if (VID) {
+      TAGP = new Float32Array(DEMO_F * 3);
+      for (let k = 0; k < DEMO_F; k++) { advance(dt); tagAnchor(sel, tmpV).toArray(TAGP, k * 3); }
+    }
+    demo = keep; rm = keepRM; parX = px; parY = py;
+  }
+  // Put the scene on the video's frame k: the capture saves frame k after k + 1 steps from S0.
+  function demoSeek(k) {
+    demoPrepare();
+    const keepRM = rm;
+    rm = false; demo = true;
+    loadState(S0);
+    const dt = 1 / FPS;
+    for (let n = (k % DEMO_F) + 1; n > 0; n--) advance(dt);
+    rm = keepRM;
+    parX = parY = 0;
+  }
+  const videoFrame = () => Math.floor(window.FXVideo.time(el) * FPS + 1e-3) % DEMO_F;
+
+  /* ── the video and waking the live scene ───────────── */
+  let lastVK = 0, parHold = 0, pendingSel = -1, wakeFrom = null;
+  function hudFromVideo() { return VID && demo && !revealed; }
+  // The strip, the slider, the readout and the tag read the video's frame k.
+  function videoHUD(k) {
+    lastVK = k;
+    if (!W) return;
+    const I = demoLevel((DEMO.start + (k + 1) / FPS) % DEMO.period);
+    if (I !== I_disp || ds[sel] < 0) { I_disp = I; I_user = I; updateModel(false); }
+    if (stripDirty) drawStrip();
+    if (document.activeElement !== range) { const v = I.toFixed(2); if (range.value !== v) range.value = v; }
+    updateUI();
+    if (TAGP) {
+      placeCamera(AZ0, EL0);
+      tagLabel(sel);
+      placeTag(tmpV.fromArray(TAGP, k * 3), 1);
+    } else if (tag.style.opacity !== '0') tag.style.opacity = '0';
+  }
+  function onVideoFrame(now, meta) {
+    if (dead) return;
+    vid.requestVideoFrameCallback(onVideoFrame);
+    if (hudFromVideo()) videoHUD(Math.round(meta.mediaTime * FPS) % DEMO_F);
+  }
+  // The live scene starts on the frame the visitor is looking at; a control they took starts from there.
+  function syncToVideo(ctl) {
+    if (rm) {                                       // reduced motion: the poster's state, held still
+      demoSeek(0);
+      demo = false; ev = null;
+      ux.fill(0); uz.fill(0); vx.fill(0); vz.fill(0); xb = vb = 0;
+      I_user = I_disp; advance(0);
+      return;
+    }
+    const shown = range.value;
+    demoSeek(videoFrame());
+    if (ctl) {
+      // the loop stops here: the button starts a fresh quake, the slider and the strip set their own value
+      demo = false; ev = null;
+      I_user = ctl === btn ? DEMO.I : I_disp;
+      range.value = shown;
+    }
+  }
+  function goLive() {
+    if (revealed || !gl || dead) return;
+    if (demo) demoSeek(videoFrame());               // the build took a while: catch up with the video
+    revealed = true;
+    if (pendingSel >= 0) { sel = pendingSel; pendingSel = -1; }
+    parX = parY = 0; parHold = performance.now() + 600;
+    stripBlur(true);
+    stripDirty = true; tagState = -2; btnText = '';
+    lastT = 0; perf.ts.length = 0; perf.skip = 30;
+    renderNow();
+    window.FXVideo.reveal(el, gl.canvas);
+    kick();
+  }
+  function backToVideo() {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    revealed = false; wantLive = false; warm = false;
+    demo = true; ev = null; drag = null; pendingSel = -1;
+    sel = CITY.sel; tagState = -2;                  // the building the video's tag follows
+    hov = -1; hovA = 0; parX = parY = 0;
+    stripBlur(false);
+    window.FXVideo.unreveal(el);
+    videoHUD(videoFrame());
+  }
+  // WebGL is not available: the video stays with its strip and tag; the controls go.
+  function videoOnly() {
+    if (dead || noGL) return;
+    noGL = true;
+    if (gl) releaseGL(false); else backToVideo();
+    [vig, hint, ui].forEach((n) => n.remove());
+    strip.style.pointerEvents = 'none';
+    el.dataset.fx3d = 'video';
+  }
+  if (VID) {
+    el._fxVideoOnly = videoOnly;
+    // which element woke the card (added before FXVideo's own listeners, so these run first)
+    const note = (e) => { wakeFrom = e.target; };
+    for (const t of ['pointerdown', 'click', 'keydown', 'input']) on(el, t, note, true);
+    window.FXVideo.onWake(el, (kind) => {
+      if (dead) return;
+      if (noGL) { window.FXVideo.unreveal(el); return; }
+      if (kind === 'go') {
+        if (!wantLive) {
+          wantLive = true;
+          const t = wakeFrom && wakeFrom.closest ? wakeFrom : null;
+          syncToVideo(t && (t === strip || t.closest('.fx-ui')) ? (t.closest('.fx-btn') ? btn : t) : null);
+        }
+        if (gl) goLive(); else ensureGL();
+      } else if (!gl) { warm = true; ensureGL(); }
+    });
+    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) vid.requestVideoFrameCallback(onVideoFrame);
+    else {                                          // no frame callbacks: follow currentTime while it plays
+      let r = 0;
+      const tick = () => { r = 0; if (dead || vid.paused) return; if (hudFromVideo()) videoHUD(videoFrame()); r = requestAnimationFrame(tick); };
+      on(vid, 'playing', () => { if (!r) r = requestAnimationFrame(tick); });
+    }
+  }
+
   /* input */
   function setIntensity(v) {
+    demo = false;
     if (ev) ev = null;
     autoQuake = false;
     if (!introDone && !rm) { introT = Math.max(introT, 1.2); seen = true; }
@@ -2201,6 +2463,7 @@ function mount(el, THREE, HDRLoader) {
   }
   on(range, 'input', () => setIntensity(parseFloat(range.value) || 0));
   on(btn, 'click', () => {
+    demo = false;
     if (ev) { endQuake(); updateModel(!rm); renderNow(); kick(); return; }
     if (!introDone && !rm) { introT = Math.max(introT, 1.2); seen = true; }
     startQuake(false);
@@ -2223,6 +2486,7 @@ function mount(el, THREE, HDRLoader) {
   }
   function select(i) {
     if (i < 0 || i === sel) return;
+    if (VID && !revealed) { pendingSel = i; return; }   // applied when the live scene fades in
     sel = i; tagState = -2;
     if (!raf) renderNow();
     kick();
@@ -2257,7 +2521,7 @@ function mount(el, THREE, HDRLoader) {
       parTX = clamp((x / W) * 2 - 1, -1, 1);
       parTY = clamp((y / H) * 2 - 1, -1, 1);
       const overStrip = e.target === strip;
-      const h = overStrip || e.target.closest('.fx-ui') ? -1 : pick(x, y);
+      const h = overStrip || e.target.closest('.fx-ui') || (VID && !revealed) ? -1 : pick(x, y);
       if (h !== hov) { hov = h; tagState = -2; }
       strip.style.cursor = overStrip && inPlot(x, y) ? 'ew-resize' : '';
       if (gl) gl.canvas.style.cursor = h >= 0 ? 'pointer' : 'default';
@@ -2292,7 +2556,7 @@ function mount(el, THREE, HDRLoader) {
     }
   });
   on(document, 'keydown', (e) => {
-    if (e.key === 'Escape' && ev && el.contains(document.activeElement)) { endQuake(); updateModel(!rm); renderNow(); kick(); }
+    if (e.key === 'Escape' && ev && el.contains(document.activeElement)) { demo = false; endQuake(); updateModel(!rm); renderNow(); kick(); }
   });
 
   /* lifecycle */
@@ -2307,12 +2571,14 @@ function mount(el, THREE, HDRLoader) {
     [poster, vig, strip, tag, hint, ui].forEach((n) => n.remove());
     delete el.dataset.fxMounted;
     delete el._fx3dTeardown;
+    delete el._fxVideoOnly;
   }
   el._fx3dTeardown = teardown;
 
   const onRM = () => {
-    rm = !!(reduceMQ && reduceMQ.matches);
+    rm = !CAP && !!(reduceMQ && reduceMQ.matches);
     if (rm) {
+      if (revealed || !VID) demo = false;           // over the video the poster holds still anyway
       introDone = true; autoQuake = false; reveal = 1; rise.fill(1);
       if (ev) endQuake();
       ux.fill(0); uz.fill(0); vx.fill(0); vz.fill(0); xb = vb = 0; parX = parY = parTX = parTY = 0;
@@ -2336,11 +2602,27 @@ function mount(el, THREE, HDRLoader) {
   } else on(window, 'resize', () => { resize(); kick(); });
   resize();
 
+  if (CAP) {
+    // one period of the loop, frame for frame; it ends on the state it starts from (no crossfade)
+    demoPrepare();
+    loadState(S0);
+    window.__capInfo = { frames: DEMO_F, period: DEMO_F, crossfade: 0 };
+    window.__capBegin = () => { demo = true; loadState(S0); lastT = 0; kick(); };
+    if (W !== VREF_W || (H !== 400 && H !== 480)) console.warn(LOG, 'capture at ' + W + 'x' + H + ' CSS px: the live framing assumes 640x400 or 640x480.');
+  }
+  if (VID) {
+    videoHUD(0);                                    // the poster's frame, until the video plays
+    const idle = window.requestIdleCallback || ((f) => setTimeout(f, 200));
+    idle(() => { if (dead) return; demoPrepare(); if (hudFromVideo()) videoHUD(lastVK); });
+  }
+  // without a video the renderer is built on approach; with one, only when the visitor touches the card
+  const wanted = () => !VID || wantLive || warm;
+
   if ('IntersectionObserver' in window) {
     // GPU budget: start setup (through the scheduler) within ~1.5 viewports, release beyond ~2
     const nearIO = new IntersectionObserver((es) => {
       near = es[es.length - 1].isIntersecting;
-      if (near) ensureGL();
+      if (near && wanted()) ensureGL();
     }, { rootMargin: '150% 0px' });
     const farIO = new IntersectionObserver((es) => {
       inFar = es[es.length - 1].isIntersecting;
@@ -2350,10 +2632,10 @@ function mount(el, THREE, HDRLoader) {
       const e = es[es.length - 1];
       onScreen = e.isIntersecting;
       if (e.intersectionRatio >= 0.35) seen = true;
-      if (onScreen) { if (!gl) ensureGL(); kick(); }
+      if (onScreen) { if (!gl && wanted()) ensureGL(); kick(); }
     }, { threshold: [0, 0.35] });
     [nearIO, farIO, visIO].forEach((o) => { o.observe(el); observers.push(o); });
-  } else { near = true; onScreen = true; seen = true; ensureGL(); }
+  } else { near = true; onScreen = true; seen = true; if (wanted()) ensureGL(); }
   on(document, 'visibilitychange', () => {
     docVisible = !document.hidden;
     if (docVisible) kick();

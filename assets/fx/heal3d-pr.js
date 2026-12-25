@@ -14,9 +14,16 @@
    Quality tiers: small cards (under 560 px) skip bloom, take fewer AO samples, a smaller shadow map and
    a gentler depth of field; the drawing buffer is capped at 1.5x device pixels.
    Everything is illustrative: no geometry, timing or temperature here is measured data.
+   Pre-rendered video (assets/fx/fx-video.js, tools/capture/): the card shows a video of this very
+   scene, one cycle of the idle demo (heal, then heat), rendered offline with window.__FX_CAPTURE.
+   The demo is deterministic in that mode (seeded, its clock rebased at the start of every cycle),
+   so the video loops exactly, and the controls over it follow the video's timeline (VIDEO below).
+   The live scene is built only when a visitor touches the card; it replays the demo to the frame
+   the video is on, fades in over it, then applies what the visitor did (a tap or drag on the
+   video, a button). Released far away, the card goes back to the video. If three.js or WebGL is
+   unavailable the video stays and the controls are removed.
    GPU budget: the renderer exists only while the card is within about one viewport of the
-   screen and is released beyond about two (a still of the last frame stands in). Falls back to
-   the 2D canvas figure (assets/fx/heal.js, FX2D.heal) when three.js or WebGL is unavailable.
+   screen and is released beyond about two. Live, it steps its quality down on slow GPUs.
    Setup never blocks scrolling: it waits for its turn in the shared scheduler (fx-sched.js),
    decodes images off the main thread, builds its canvas textures in time slices, uploads one
    texture at a time and compiles shaders asynchronously, yielding between chunks (~30 ms max). */
@@ -30,6 +37,29 @@ const NODES = Array.from(document.querySelectorAll('.fx[data-fx="' + FX + '"]'))
 const reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 const TAU = Math.PI * 2;
 const TAG = '[heal3d-pr]';
+// Offline render for the pre-rendered video (tools/capture/): built at once, top tier at the capture's
+// pixel ratio, no film grain or IR sensor noise (they only cost bitrate), the controls hidden.
+const CAP = window.__FX_CAPTURE || null;
+/* The idle demo in video and capture mode: every cycle starts at clock T_CYCLE with the generator
+   reseeded, so each cycle repeats the last one frame for frame. The video is one cycle, P frames at
+   60 fps, starting K frames in (the reduced-motion still: crack open, gel swelling, products forming).
+   tl: what the controls show over it, [frame in cycle, heat mode?, readout, current on?]. Generated
+   by the capture run (window.__capTimeline); the capture warns if this copy has gone stale. */
+const DEMO_SEED = 37;
+const T_CYCLE = 10;
+const VIDEO = { P: 1295, K: 350, tl: [
+  [0,0,"Cracking",0],[56,0,"Cracked",0],[74,0,"Water seeps in",0],[136,0,"SAP swells, plugs the crack",0],
+  [248,0,"Healing products seal it",0],[450,0,"Sealed",0],[650,1,20,0],[747,1,20,1],[756,1,21,1],[765,1,22,1],
+  [773,1,23,1],[780,1,24,1],[787,1,25,1],[794,1,26,1],[801,1,27,1],[808,1,28,1],[816,1,29,1],[825,1,30,1],
+  [833,1,31,1],[843,1,32,1],[853,1,33,1],[864,1,34,1],[876,1,35,1],[889,1,36,1],[903,1,37,1],[919,1,38,1],
+  [938,1,39,1],[959,1,40,1],[984,1,41,1],[1015,1,42,1],[1055,1,43,1],[1078,1,43,0],[1088,1,42,0],
+  [1099,1,41,0],[1107,1,40,0],[1115,1,39,0],[1123,1,38,0],[1131,1,37,0],[1140,1,36,0],[1149,1,35,0],
+  [1159,1,34,0],[1169,1,33,0],[1180,1,32,0],[1192,1,31,0],[1204,1,30,0],[1218,1,29,0],[1233,1,28,0],
+  [1234,0,28,0],[1250,0,27,0],[1262,0,"Intact",0],
+] };
+// the framing (margins, blur radii) scales with the card from the 640 px wide capture, so the live
+// scene lines up with the video at any card size
+const REF_W = 640;
 
 /* block, scene units (x across, y up, z toward the viewer) */
 const BW = 3.6, BH = 1.3, BD = 2.0, HX = BW / 2, HZ = BD / 2, TOP = BH;
@@ -147,7 +177,7 @@ async function boot() {
   try {
     THREE = await import('three');
   } catch (err) {
-    console.warn(TAG, 'three.js did not load; showing the 2D figure.', err);
+    console.warn(TAG, 'three.js did not load.', err);
     NODES.forEach(fallback);
     return;
   }
@@ -161,19 +191,25 @@ async function boot() {
     opt('three/addons/environments/RoomEnvironment.js', (m) => ({ RoomEnvironment: m.RoomEnvironment })),
     opt('../pr/workshop-env.js', (m) => ({ workshopEnv: m.createWorkshopEnvironment })),
   ]);
-  const media = loadMedia(THREE, X);
+  // the scans are fetched up front only for a card without a video; over a video, on the first touch
+  const media = () => loadMedia(THREE, X);
+  if (CAP || NODES.some((el) => !hasVideo(el))) media();
   for (const el of NODES) {
     if (el.dataset.fxMounted) continue;      // the 2D figure got there first
     try { mount(el, THREE, X, media); }
-    catch (err) { console.warn(TAG, 'WebGL figure failed; showing the 2D figure.', err); fallback(el); }
+    catch (err) { console.warn(TAG, 'WebGL figure failed.', err); fallback(el); }
   }
 }
 
+function hasVideo(el) { return !CAP && !!(window.FXVideo && window.FXVideo.has(el)); }
+
+// no three.js or WebGL: the pre-rendered video stays (without the live controls); without a video,
+// the 2D canvas figure if the page still loads it
 function fallback(el) {
   if (el._fx3dTeardown) { try { el._fx3dTeardown(); } catch (e) { /* ignore */ } }
   el.dataset.fx3d = 'fallback';
   el.style.setProperty('--fx-accent', ACCENT);
-  if (el.dataset.fxMounted) return;
+  if (el.dataset.fxMounted || hasVideo(el)) return;
   if (window.FX2D && typeof window.FX2D.heal === 'function') window.FX2D.heal(el);
 }
 
@@ -344,11 +380,20 @@ const BLOCK_FRAG_COAT = `
 /* ── one figure ────────────────────────────────────── */
 function mount(el, THREE, X, mediaP) {
   const id = ++uid;
-  let rm = !!(reduceMQ && reduceMQ.matches);
+  const VID = hasVideo(el);
+  const VE = VID ? window.FXVideo.video(el) : null;
+  let rm = !CAP && !!(reduceMQ && reduceMQ.matches);
   let dead = false;
   const cleanups = [];
   const on = (tg, ev, fn, opt) => { tg.addEventListener(ev, fn, opt); cleanups.push(() => tg.removeEventListener(ev, fn, opt)); };
-  const rnd = Math.random;
+  // random numbers: seeded per demo cycle in video and capture mode, so the video can be replayed
+  let rng = Math.random;
+  const rnd = () => rng();
+  /* video mode: wantLive = the visitor asked for the live scene; warm = build it but keep it hidden;
+     revealed = the canvas is over the video; pre / acts = input that came before that, replayed then */
+  let wantLive = !VID, warm = false, revealed = false, glReady = false, vidUI = null;
+  let pre = null;
+  const acts = [];
   let M = null;           // decoded scans + HDRI, once loaded
 
   /* palette */
@@ -422,7 +467,13 @@ function mount(el, THREE, X, mediaP) {
       '.fx canvas.fx3d-healpr:focus-visible{outline:2px solid var(--fx-ink);outline-offset:-4px;border-radius:20px}';
     document.head.appendChild(st);
   }
-  el.insertBefore(poster, el.firstChild);
+  // The mode switch and the legend stay live HTML (over the video they follow its timeline), so the
+  // capture leaves them out; the IR spot meter is part of the camera picture: baked into the video,
+  // shown live only with the live scene. With a video there is no poster canvas: the video is the still.
+  seg.setAttribute('data-cap-hide', '');
+  legend.setAttribute('data-cap-hide', '');
+  if (VID) spot.style.visibility = 'hidden';
+  if (!VID) el.insertBefore(poster, el.firstChild);
   el.append(spot, hint, legend, seg, ui, desc);
   el.dataset.fxMounted = '3d';
   el.dataset.fx3d = 'on';
@@ -534,6 +585,9 @@ function mount(el, THREE, X, mediaP) {
       if (Math.abs(d) < s.r) topStones.push({ x: s.x, z: s.z, r: Math.sqrt(s.r * s.r - d * d) * 0.9 });
     }
   }
+  // the aggregate layout (seeded): the canvases are drawn from it and cracks steer around the stones
+  // in the top face, so it exists before any crack does, GPU or not
+  function layout() { if (!stones.length) { genStones(); genPaths(); genVoids(); } }
   // air voids cut by each face, shared by the albedo, heat and relief canvases
   function genVoids() {
     for (const name of ['top', 'front', 'right']) {
@@ -750,7 +804,7 @@ function mount(el, THREE, X, mediaP) {
   // canvas-side assets as a generator, so setup can run them in time slices (see sliced())
   function* buildAssets() {
     const T0 = performance.now();
-    if (!stones.length) { genStones(); genPaths(); genVoids(); }
+    layout();
     yield;
     const ppu = (el.clientWidth || 560) < 560 ? 230 : 300;
     const A = { heal: {}, heat: {}, data: {}, ppu };
@@ -842,8 +896,9 @@ function mount(el, THREE, X, mediaP) {
   const WW = 256, WH = Math.round(256 * BD / BW), WPU = WW / BW;
   const wetCv = mkCanvas(WW, WH), wetG = wetCv.getContext('2d');
   wetG.fillStyle = '#000'; wetG.fillRect(0, 0, WW, WH);
-  let wetAny = false, wetClock = 0, wetDecay = 0, wetLiveT = -1e9;
+  let wetAny = false, wetClock = 0, wetDecay = 0, wetLiveT = -1e9, noWet = false;
   function drawWet(dt) {
+    if (noWet) return;          // replaying to a frame where the wet map has been cleared anyway
     let live = false, healing = false;
     for (const c of active) if (c.tWater >= 0 && t >= c.tWater - 0.4 && c.n > 1) { live = true; if (c.tHeal >= 0 && t >= c.tHeal) healing = true; }
     if (!live && !wetAny) return;
@@ -1320,13 +1375,23 @@ function mount(el, THREE, X, mediaP) {
     updateUI();
     kick();
   }
+  // video and capture mode: a demo cycle starts from the same clock and seed every time
+  function beginCycle() {
+    t = T_CYCLE;
+    rng = mulberry32(DEMO_SEED);
+    modeSwitchT = heatIdleT = T_CYCLE - 1;
+    lastBake = lastInteraction = autoOffT = wetLiveT = -1e9;
+    wetClock = 0; wetDecay = 0;
+    cycleStarts++;
+  }
+  let cycleStarts = 0;
   function demo() {
     if (rm || ptr.down) return;
     if (mode === 'heal') {
       if (modeT > 0.001 || active.length) return;
       const since = t - Math.max(lastBake, lastInteraction, modeSwitchT);
       if (!userTouched) {
-        if (cyclesInMode === 0 && since >= (autoCount === 0 ? 0.8 : 1.0)) { autoCrack(); cyclesInMode++; }
+        if (cyclesInMode === 0 && since >= (autoCount === 0 ? 0.8 : 1.0)) { if (VID || CAP) beginCycle(); autoCrack(); cyclesInMode++; }
         else if (cyclesInMode > 0 && since >= 2.4) setMode('heat', false);
       } else if (since >= 6 && t - lastInteraction >= 6) { autoCrack(); }
     } else {
@@ -1343,7 +1408,9 @@ function mount(el, THREE, X, mediaP) {
   }
 
   /* ── simulation step ─────────────────────────────── */
+  let updN = 0;
   function update(dt) {
+    updN++;
     t += dt;
     if (modeT !== modeGoal) {
       modeT = modeGoal > modeT ? Math.min(modeGoal, modeT + dt / 0.9) : Math.max(modeGoal, modeT - dt / 0.9);
@@ -1441,12 +1508,15 @@ function mount(el, THREE, X, mediaP) {
     if (G) renderNow();
   }
   function stillState() {
+    layout();
     if (mode === 'heal') { if (!active.length) { autoCrack(); runTo('mid'); } }
     else runHeat(powerBtn ? 9 : 0);
     needsRender = true;
   }
 
   /* ── UI text ─────────────────────────────────────── */
+  // the readout: the stage of the crack in Heal mode, the surface maximum (°C) in Heat mode
+  function readout() { return mode === 'heal' && modeT < 0.5 ? stage() : Math.round(T_AMB + T_SPAN * fieldMax); }
   function stage() {
     const c = active[active.length - 1];
     if (!c) return seams.length ? 'Sealed' : 'Intact';
@@ -1457,9 +1527,12 @@ function mount(el, THREE, X, mediaP) {
     if (c.tWater >= 0 && t >= c.tWater - 0.4) return 'Water seeps in';
     return 'Cracked';
   }
+  // what the controls show: the simulation, or over the video the video's own timeline
   function updateUI(force) {
+    const U = VID && !revealed ? vidUI : null;
+    const md = U ? U.mode : mode;
     if (force) {
-      const heal = mode === 'heal';
+      const heal = md === 'heal';
       btnHeal.className = heal ? 'fx-btn' : 'fx-btn ghost';
       btnHeat.className = heal ? 'fx-btn ghost' : 'fx-btn';
       btnHeal.setAttribute('aria-pressed', String(heal));
@@ -1472,27 +1545,29 @@ function mount(el, THREE, X, mediaP) {
       desc.textContent = heal
         ? 'Illustrative self-healing composite. Drag across the top of the block, or press Crack it: water enters the crack, superabsorbent polymer particles swell and plug it, and healing products seal it.'
         : 'Illustrative self-heating composite with two copper electrodes, seen through an infrared camera. Press Heat, or hold the block: current flows through the conductive fibre network and the surface warms outward from between the electrodes, shown in false colour.';
-      if (heal) ro.setAttribute('aria-live', 'polite'); else ro.removeAttribute('aria-live');
+      // (the video's stages are not announced: the video is decorative, the live figure is not)
+      if (heal && !U) ro.setAttribute('aria-live', 'polite'); else ro.removeAttribute('aria-live');
       if (G) { G.canvas.setAttribute('aria-label', heal ? 'Crack the block' : 'Heat the block'); G.canvas.style.cursor = heal ? 'crosshair' : 'pointer'; }
       actState = '';
       roText = ''; roHTML = '';
     }
-    const st = mode === 'heal' ? 'crack' : (powerBtn || powerAuto ? 'stop' : 'heat');
+    const st = md === 'heal' ? 'crack' : ((U ? U.power : powerBtn || powerAuto) ? 'stop' : 'heat');
     if (st !== actState) {
       actState = st;
       act.textContent = st === 'crack' ? 'Crack it' : st === 'stop' ? 'Stop' : 'Heat';
       act.className = st === 'heat' ? 'fx-btn' : 'fx-btn ghost';
       act.setAttribute('aria-label', st === 'crack' ? 'Crack the block and watch it heal' : st === 'stop' ? 'Switch the current off' : 'Switch the current on');
     }
-    if (mode === 'heal' && modeT < 0.5) {
-      const s = stage();
+    const r = U ? U.ro : readout();
+    if (typeof r === 'string') {
+      const s = r;
       if (s !== roText) {
         roText = s; roHTML = '';
         const short = { 'Healing products seal it': 'Products seal it', 'SAP swells, plugs the crack': 'SAP swells' };
         ro.textContent = narrow && short[s] ? short[s] : s;
       }
     } else {
-      const T = Math.round(T_AMB + T_SPAN * fieldMax);
+      const T = r;
       const html = (narrow ? '' : 'Surface max ') + T + ' °C<span style="font-weight:500;color:var(--fx-muted)"> · illustrative</span>';
       if (html !== roHTML) { roHTML = html; roText = ''; ro.innerHTML = html; }
     }
@@ -1530,11 +1605,14 @@ varying vec2 vUv;
 vec3 fxVP(vec2 uv) { float d = texture2D(tDepth, uv).r; vec4 p = uProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
 float fxIgn(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
-  float d0 = texture2D(tDepth, vUv).r;
+  // this pass runs at half resolution, so its pixel centres fall exactly between two depth texels and
+  // the fetch would flip from row to row (stripes on the bench at some card sizes): snap to a texel centre
+  vec2 uv = (floor(vUv / uTexel) + 0.5) * uTexel;
+  float d0 = texture2D(tDepth, uv).r;
   if (d0 >= 0.99999) { gl_FragColor = vec4(1.0, 1e4, 0.0, 1.0); return; }
-  vec3 P = fxVP(vUv);
-  vec3 Pr = fxVP(vUv + vec2(uTexel.x, 0.0)), Pl = fxVP(vUv - vec2(uTexel.x, 0.0));
-  vec3 Pu = fxVP(vUv + vec2(0.0, uTexel.y)), Pd = fxVP(vUv - vec2(0.0, uTexel.y));
+  vec3 P = fxVP(uv);
+  vec3 Pr = fxVP(uv + vec2(uTexel.x, 0.0)), Pl = fxVP(uv - vec2(uTexel.x, 0.0));
+  vec3 Pu = fxVP(uv + vec2(0.0, uTexel.y)), Pd = fxVP(uv - vec2(0.0, uTexel.y));
   vec3 dx = abs(Pr.z - P.z) < abs(P.z - Pl.z) ? Pr - P : P - Pl;
   vec3 dy = abs(Pu.z - P.z) < abs(P.z - Pd.z) ? Pu - P : P - Pd;
   vec3 N = normalize(cross(dx, dy));
@@ -1559,7 +1637,7 @@ void main() {
       if (float(j) >= uSteps) break;
       float st = (float(j) + nz2) / uSteps;
       vec2 off = om * (st * st * rPx + 1.5) * uTexel;
-      vec3 S0 = fxVP(vUv + off) - P, S1 = fxVP(vUv - off) - P;
+      vec3 S0 = fxVP(uv + off) - P, S1 = fxVP(uv - off) - P;
       float l0 = length(S0), l1 = length(S1);
       float w0 = 1.0 - smoothstep(0.55 * uRadius, uRadius, l0), w1 = 1.0 - smoothstep(0.55 * uRadius, uRadius, l1);
       hc0 = max(hc0, mix(low0, dot(S0 / max(l0, 1e-5), V), w0));
@@ -1595,6 +1673,7 @@ uniform float uDofMax;
 uniform vec2 uFocus;
 uniform float uIR;
 uniform float uIRWash;
+uniform float uIRNoise;
 uniform float uNet;
 uniform float uTime;
 uniform vec3 uSize;
@@ -1654,7 +1733,7 @@ void main() {
     }
     T = clamp(T, 0.0, 1.0);
     vec3 irc = texture2D(tPal, vec2(clamp(T, 0.004, 0.996), 0.5)).rgb;
-    irc *= (0.42 + 1.25 * sqrt(l)) * (1.0 + (fxH(floor(gl_FragCoord.xy * 0.5) + fract(uTime) * 61.0) - 0.5) * 0.07);
+    irc *= (0.42 + 1.25 * sqrt(l)) * (1.0 + (fxH(floor(gl_FragCoord.xy * 0.5) + fract(uTime) * 61.0) - 0.5) * 0.07 * uIRNoise);
     float k = uIR * max(uIRWash * onB, smoothstep(0.03, 0.15, T));
     col = mix(col, irc, k);
   }
@@ -2118,7 +2197,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
         uProjInv: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
         uTexel: { value: new THREE.Vector2() }, uAOTexel: { value: new THREE.Vector2() }, uAOStr: { value: 0.9 }, uExposure: { value: EXPOSURE },
         uNear: { value: camera.near }, uFar: { value: camera.far }, uDof: { value: 1 }, uDofK: { value: 2.4 }, uDofMax: { value: 5 }, uFocus: { value: new THREE.Vector2(10, 16) },
-        uIR: { value: 0 }, uIRWash: { value: 0.16 }, uNet: { value: 0 }, uTime: { value: 0 }, uSize: { value: new THREE.Vector3(BW, BH, BD) },
+        uIR: { value: 0 }, uIRWash: { value: 0.16 }, uIRNoise: { value: CAP ? 0 : 1 }, uNet: { value: 0 }, uTime: { value: 0 }, uSize: { value: new THREE.Vector3(BW, BH, BD) },
         uFieldClamp: { value: new THREE.Vector4(0.5 / NX, 0.5 / NZ, 1 - 0.5 / NX, 1 - 0.5 / NZ) },
       });
       const finalMat = sm(FINAL_FRAG, {
@@ -2137,7 +2216,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
       bx: new THREE.Vector3(), by: new THREE.Vector3(), bz: new THREE.Vector3(), sz: new THREE.Vector2(),
     };
     gon(canvas, 'keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (mode === 'heal') crackAction(); else heatAction(); }
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); doAct(() => { if (mode === 'heal') crackAction(); else heatAction(); }); }
     });
     gon(canvas, 'webglcontextlost', (e) => {
       e.preventDefault();
@@ -2148,7 +2227,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
         if (dead || !G || G.canvas !== canvas) return;
         destroyGL(false, true);
         if (glFails > 3) { fallback(el); return; }
-        if (near) setTimeout(ensureGL, 400);
+        if (near && !VID) setTimeout(ensureGL, 400);     // over a video: back to it until the next touch
       }, 0);
     });
     note(tb, 'listeners');
@@ -2261,14 +2340,18 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     }
     await step('warm-up: frame', () => { needsRender = true; shadowDirty = true; renderNow(); });
     if (gone()) return false;
-    // swap the canvas in over the poster and draw its first on-page frame in the same task
+    // swap the canvas in over the poster and draw its first on-page frame in the same task; over a
+    // video it goes in hidden (.fx-live) and fades in on reveal()
     await step('first frame', () => {
-      poster.after(canvas);
+      if (VID) { canvas.classList.add('fx-live'); VE.after(canvas); } else poster.after(canvas);
       canvas.style.opacity = '';
       needsRender = true;
       renderNow();
     });
     if (gone()) return false;
+    glReady = true;
+    if (CAP) el.dataset.capLive = '1';
+    if (VID && wantLive) reveal();
     // hold the scheduler slot until the GPU has finished all of this, so the next figure's setup
     // does not pile onto it in the shared GPU process
     await gpuSettled(renderer.getContext());
@@ -2515,9 +2598,10 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
   function destroyGL(capture, lost) {
     buildId++;                    // cancels a setup that is still under way
     building = false;
-    if (!G) return;
+    glReady = false;
+    if (!G) { if (VID && (wantLive || warm)) backToVideo(); return; }
     const g = G;
-    if (capture && W) {
+    if (capture && W && !VID) {
       try {
         renderNow();
         poster.width = g.canvas.width; poster.height = g.canvas.height;
@@ -2534,6 +2618,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     try { g.renderer.dispose(); } catch (e) { /* ignore */ }
     if (!lost) { try { g.renderer.forceContextLoss(); } catch (e) { /* ignore */ } }
     g.canvas.remove();
+    if (VID) backToVideo();
   }
   // set up when near the screen: wait for the scans (fetched and decoded off the main thread), then
   // for this figure's turn in the shared scheduler, then build in chunks; the poster stands in meanwhile
@@ -2544,14 +2629,14 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     const id = ++buildId;
     const alive = () => !dead && id === buildId;
     (async () => {
-      if (!M) M = await mediaP;
+      if (!M) M = await mediaP();
       if (!alive()) return;
       const done = await slot(el);
       try {
         if (!alive() || G) return;
         if (await createGL(alive)) kick();
       } finally { done(); }
-    })().catch((err) => { console.warn(TAG, 'WebGL figure failed; showing the 2D figure.', err); fallback(el); })
+    })().catch((err) => { console.warn(TAG, 'WebGL figure failed.', err); fallback(el); })
       .finally(() => { if (id === buildId) building = false; });
   }
 
@@ -2576,8 +2661,11 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
       const px = (G.tmpV.x * 0.5 + 0.5) * W, py = (0.5 - G.tmpV.y * 0.5) * H;
       if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
     }
-    const uiH = ui.offsetHeight || 40;
-    const rx0 = 10, rx1 = W - 10, ry0 = tiny ? 46 : 50, ry1 = H - (uiH + 12) * (tiny ? 0.78 : 0.62);
+    // with a video: the capture's framing scaled to this card (it was rendered 640 px wide with the
+    // 40 px control bar), so the live scene lands exactly on the video
+    const prop = VID || CAP, s = prop ? W / REF_W : 1, tn = !prop && tiny;
+    const uiH = prop ? 40 : (ui.offsetHeight || 40);
+    const rx0 = 10 * s, rx1 = W - 10 * s, ry0 = (tn ? 46 : 50) * s, ry1 = H - (uiH + 12) * (tn ? 0.78 : 0.62) * s;
     const z = Math.max(0.2, Math.min((rx1 - rx0) / (x1 - x0), (ry1 - ry0) / (y1 - y0)));
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rcx = (rx0 + rx1) / 2, rcy = (ry0 + ry1) / 2;
     cam.setViewOffset(W * z, H * z, cx * z - rcx, cy * z - rcy, W, H);
@@ -2595,9 +2683,10 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     hint.style.maxWidth = 'calc(100% - 150px)';
     updateUI(true);
     if (!G) return;
-    // quality tier: small cards (phones) skip bloom, take fewer AO samples and a gentler depth of field
-    tier = W < 560 ? 'low' : 'high';
-    dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    // quality tier: small cards (phones) skip bloom, take fewer AO samples and a gentler depth of field;
+    // over a video the live scene matches the video's (top) tier unless it is a phone or too slow (adapt)
+    tier = CAP ? 'high' : aqTier || (W < (VID ? 420 : 560) ? 'low' : 'high');
+    dpr = CAP ? (CAP.dpr || 2) : Math.min(VID ? aqDpr : 1.5, window.devicePixelRatio || 1);
     const r = G.renderer;
     r.setPixelRatio(dpr);
     r.setSize(W, H, false);
@@ -2608,7 +2697,9 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
       G.key.shadow.mapSize.set(ms, ms);
       if (G.key.shadow.map) { G.key.shadow.map.dispose(); G.key.shadow.map = null; }
     }
-    G.dustMat.size = 2.0 * dpr;
+    // blur radii and point sizes in device pixels: over a video, relative to the card like the framing
+    const kpx = VID || CAP ? bw / REF_W : dpr;
+    G.dustMat.size = 2.0 * kpx;
     const PP = G.PP;
     if (PP) {
       PP.rtScene.setSize(bw, bh);
@@ -2622,10 +2713,10 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
       PP.compMat.uniforms.uTexel.value.set(1 / bw, 1 / bh);
       PP.compMat.uniforms.uAOTexel.value.set(1 / Math.ceil(bw / 2), 1 / Math.ceil(bh / 2));
       PP.compMat.uniforms.uDof.value = 1;
-      PP.compMat.uniforms.uDofK.value = (tier === 'high' ? 1.6 : 1.1) * dpr;
-      PP.compMat.uniforms.uDofMax.value = (tier === 'high' ? 3.4 : 2.2) * dpr;
+      PP.compMat.uniforms.uDofK.value = (tier === 'high' ? 1.6 : 1.1) * kpx;
+      PP.compMat.uniforms.uDofMax.value = (tier === 'high' ? 3.4 : 2.2) * kpx;
       PP.finalMat.uniforms.uRes.value.set(bw, bh);
-      PP.finalMat.uniforms.uGrain.value = tier === 'high' ? 0.026 : 0.022;
+      PP.finalMat.uniforms.uGrain.value = CAP ? 0 : tier === 'high' ? 0.026 : 0.022;
       PP.finalMat.uniforms.uCA.value = 1.6 / Math.max(bw, bh);
     }
     frameCamera();
@@ -2737,20 +2828,46 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
   }
   /* ── loop ────────────────────────────────────────── */
   function busy() {
-    if (dead || !G) return false;
+    if (dead || !G || (VID && !revealed)) return false;   // over a video the loop runs only once revealed
     return !rm;           // the idle demo keeps time; frames are only drawn when something changed
   }
+  let drew = false;
   function frameLoop(now) {
     raf = 0;
     if (dead || !G) return;
     if (!onScreen || !docVisible) { lastT = 0; return; }
     let dt = lastT ? (now - lastT) / 1000 : 1 / 60;
+    if (VID && lastT && drew) adapt(now - lastT);
     lastT = now;
-    dt = clamp(dt, 0, 0.05);
+    dt = CAP ? 1 / 60 : clamp(dt, 0, 0.05);     // capture: exact steps, so a replay lands on the same frames
     update(dt);
+    drew = needsRender;
     if (needsRender) renderNow();
-    if (busy()) raf = requestAnimationFrame(frameLoop);
+    // (update() may have kick()ed already, e.g. on a mode switch: one loop, not two drawing every frame)
+    if (busy()) { if (!raf) raf = requestAnimationFrame(frameLoop); }
     else lastT = 0;
+  }
+  /* adaptive quality (live over a video): when the median interval between drawn frames over about a
+     second is above ~22 ms, step down without rebuilding the context: fewer pixels first (1.5x, then
+     1x), then the cheap tier (no bloom, fewer AO samples, lighter blur, smaller shadow map), then 0.75x */
+  let aqDpr = 1.5, aqTier = null, aqLevel = 0;
+  const aqS = [];
+  function adapt(ms) {
+    aqS.push(ms);
+    if (aqS.length < 60) return;
+    aqS.sort((a, b) => a - b);
+    const med = aqS[aqS.length >> 1];
+    aqS.length = 0;
+    if (med <= 22 || aqLevel >= 3) return;
+    const dev = window.devicePixelRatio || 1;
+    while (aqLevel < 3) {
+      aqLevel++;
+      if (aqLevel === 1 && Math.min(aqDpr, dev) > 1) { aqDpr = 1; break; }
+      if (aqLevel === 2 && (tier !== 'low')) { aqTier = 'low'; break; }
+      if (aqLevel === 3) { aqDpr = 0.75; break; }
+    }
+    console.info(TAG, 'slow frames (median ' + med.toFixed(1) + ' ms): quality step ' + aqLevel);
+    resize();
   }
   function kick() {
     if (!raf && !dead && G && onScreen && docVisible && W && busy()) { lastT = 0; raf = requestAnimationFrame(frameLoop); }
@@ -2789,7 +2906,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     if (c.qx.length === 0 && c.n === 1) c.heading = Math.atan2(z - c.z[0], x - c.x[0]);
     c.qx.push(x); c.qz.push(z);
   }
-  on(el, 'pointerdown', (e) => {
+  function pDown(e) {
     if (!G || ptr.down || (e.pointerType === 'mouse' && e.button !== 0)) return;
     if (e.target.closest && e.target.closest('button, input, a, label')) return;
     ptr.down = true; ptr.id = e.pointerId; ptr.sx = e.clientX; ptr.sy = e.clientY;
@@ -2805,10 +2922,11 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     }
     if (e.pointerType === 'mouse') { try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } }
     kick();
-  });
-  on(el, 'pointermove', (e) => {
+  }
+  function pMove(e) {
     if (!G) return;
-    if (e.pointerType === 'mouse') {
+    // (no parallax until the live scene has faded in over the video, whose camera stands still)
+    if (e.pointerType === 'mouse' && (!VID || performance.now() - revealAt > 600)) {
       const r = el.getBoundingClientRect();
       parTX = clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1);
       parTY = clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1, 1);
@@ -2844,7 +2962,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
       if (hit) queue(ptr.crack, hit.x, hit.z);
       if (rm) { const c = ptr.crack; for (let k = 0; k < 240 && c.growing && c.qi < c.qx.length; k++) update(1 / 60); needsRender = true; renderNow(); }
     }
-  });
+  }
   const release = (e) => {
     if (!ptr.down || e.pointerId !== ptr.id) return;
     ptr.down = false;
@@ -2864,18 +2982,181 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     lastInteraction = t;
     kick();
   };
-  on(el, 'pointerup', release);
-  on(el, 'pointercancel', release);
-  on(el, 'lostpointercapture', (e) => { if (ptr.down && e.pointerId === ptr.id) release(e); });
+  /* Over a video, a press that comes before the live scene is up (a tap on the block, a drag across it)
+     is kept and replayed into the scene once it is synced to the video, so it still cracks the block
+     where the visitor pointed. */
+  function record(e) {
+    if (e.type === 'pointerdown') {
+      if ((pre && !pre.done) || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      if (e.target.closest && e.target.closest('button, input, a, label')) return;
+      pre = { done: false, id: e.pointerId, evs: [] };
+      if (e.pointerType === 'mouse') { try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } }
+    }
+    if (!pre || pre.done || e.pointerId !== pre.id) return;
+    pre.evs.push({ type: e.type, clientX: e.clientX, clientY: e.clientY, pointerId: e.pointerId, pointerType: e.pointerType, button: 0, target: el });
+    if (e.type !== 'pointerdown' && e.type !== 'pointermove') pre.done = true;
+  }
+  function replayInput() {
+    const p = pre;
+    pre = null;
+    if (p) for (const ev of p.evs) (ev.type === 'pointerdown' ? pDown : ev.type === 'pointermove' ? pMove : release)(ev);
+    for (const fn of acts.splice(0)) fn();
+  }
+  const live = (fn) => (e) => { if (VID && !revealed) record(e); else fn(e); };
+  on(el, 'pointerdown', live(pDown));
+  on(el, 'pointermove', live(pMove));
+  on(el, 'pointerup', live(release));
+  on(el, 'pointercancel', live(release));
+  on(el, 'lostpointercapture', live((e) => { if (ptr.down && e.pointerId === ptr.id) release(e); }));
   on(el, 'pointerleave', (e) => {
     if (e.pointerType !== 'mouse') return;
     parTX = 0; parTY = 0;
     if (hover.on) { hover.on = false; needsRender = true; }
     kick();
   });
-  on(btnHeal, 'click', () => setMode('heal', true));
-  on(btnHeat, 'click', () => setMode('heat', true));
-  on(act, 'click', () => { if (mode === 'heal') crackAction(); else heatAction(); });
+  // a button pressed over the video acts on the live scene once it is up (and in step with the video)
+  function doAct(fn) { if (VID && !revealed) acts.push(fn); else fn(); }
+  on(btnHeal, 'click', () => doAct(() => setMode('heal', true)));
+  on(btnHeat, 'click', () => doAct(() => setMode('heat', true)));
+  on(act, 'click', () => doAct(() => { if (mode === 'heal') crackAction(); else heatAction(); }));
+
+  /* ── pre-rendered video and waking the live scene ──── */
+  // the idle demo, just before a cycle starts (the next step starts it: see demo() and beginCycle())
+  function attractReset() {
+    layout();
+    for (const c of active) disposeCrackGL(c);
+    active.length = 0; seams.length = 0;
+    clearWet(); wetClock = 0; wetDecay = 0; wetLiveT = -1e9;
+    Tf.fill(0); stepHeat(0.001, 0); pw = 0;
+    mode = 'heal'; modeGoal = 0; modeT = 0; cyclesInMode = 0; autoCount = 1;
+    powerBtn = false; powerHold = false; powerAuto = false;
+    userTouched = false;
+    lastInteraction = lastBake = modeSwitchT = heatIdleT = autoOffT = -1e9;
+    t = T_CYCLE - 1;
+    for (const d of drops) d.on = false;
+    for (const p of dust) p.on = false;
+    for (const f of flecks) f.on = false;
+    ptr.down = false; ptr.crack = null; ptr.heat = false;
+    hint.style.opacity = '';
+    ovDirty = notchDirty = shadowDirty = needsRender = wetDirty = fieldDirty = true;
+    simP = -1;
+  }
+  // the frame of the demo cycle the video is showing
+  const videoFrame = () => (VIDEO.K + Math.round(window.FXVideo.time(el) * 60)) % VIDEO.P;
+  /* While the card is warm (a mouse resting on it) the simulation follows the video, a few frames at a
+     time, so that a click only has a handful left to replay. simP = the cycle frame the simulation is on
+     (-1 just after a reset), null once it runs live. The wet map is cleared in Heat mode, so a replay to
+     a frame from there on skips drawing it (most of the cost). */
+  let simP = null, following = false;
+  const WET_OFF = VIDEO ? (VIDEO.tl.find((e) => e[1]) || [VIDEO.P])[0] + 60 : Infinity;
+  function advance(target, max) {
+    const P = VIDEO.P;
+    if (simP === null) attractReset();
+    let n = simP < 0 ? target + 1 : (target - simP + P) % P;
+    if (n > target + 1) { attractReset(); n = target + 1; }    // round the loop, or start over: the shorter
+    n = Math.min(n, max);
+    const rm0 = rm;
+    rm = false;                     // the video was rendered with motion (and its random draws)
+    noWet = target >= WET_OFF;
+    for (let i = 0; i < n; i++) { update(1 / 60); simP = (simP + 1) % P; }
+    noWet = false;
+    rm = rm0;
+    return simP === target;
+  }
+  async function follow() {
+    if (following || !VIDEO || dead) return;
+    following = true;
+    try {
+      while (!revealed && !dead && (warm || wantLive) && !advance(videoFrame(), 60)) await yieldToMain();
+    } finally { following = false; }
+  }
+  // the simulation on the frame the video is showing now (plus the time getting there took)
+  function syncToVideo() {
+    if (!VIDEO) { attractReset(); simP = null; return; }
+    const t0 = performance.now();
+    advance(videoFrame(), Infinity);
+    const lag = Math.round((performance.now() - t0) * 0.06);
+    if (lag) advance((simP + lag) % VIDEO.P, Infinity);
+    simP = null;
+    if (rm) { for (const d of drops) d.on = false; for (const p of dust) p.on = false; for (const f of flecks) f.on = false; }
+  }
+  let revealAt = 0;
+  // fade the live scene in over the video, in step with it, then apply what the visitor did meanwhile
+  function reveal() {
+    if (revealed || !G || !glReady || dead) return;
+    syncToVideo();
+    revealed = true;
+    revealAt = performance.now();
+    parX = parY = parTX = parTY = 0;
+    vidUI = null;
+    spot.style.visibility = '';
+    updateUI(true);
+    replayInput();
+    needsRender = true;
+    renderNow();
+    window.FXVideo.reveal(el, G.canvas);
+    aqS.length = 0; drew = false; lastT = 0;
+    kick();
+  }
+  // the renderer was released (far away, context lost): the video again, until the next touch
+  function backToVideo() {
+    revealed = false; wantLive = false; warm = false; glReady = false; simP = null;
+    pre = null; acts.length = 0;
+    spot.style.visibility = 'hidden';
+    hint.style.opacity = '';
+    window.FXVideo.unreveal(el);
+    vidUI = null;
+    onVideoTime();
+  }
+  // over the video, the controls follow it: mode, readout, Heat/Stop (the video's timeline, VIDEO.tl)
+  function onVideoTime() {
+    if (!VID || revealed || dead || !VIDEO) return;
+    const p = videoFrame(), tl = VIDEO.tl;
+    let i = 0;
+    while (i + 1 < tl.length && tl[i + 1][0] <= p) i++;
+    const e = tl[i], m = e[1] ? 'heat' : 'heal';
+    const force = !vidUI || vidUI.mode !== m;
+    vidUI = { mode: m, ro: e[2], power: !!e[3] };
+    updateUI(force);
+    if (warm || wantLive) follow();
+  }
+  if (VID) {
+    attractReset();
+    for (const ev of ['timeupdate', 'seeked', 'loadedmetadata']) on(VE, ev, onVideoTime);
+    window.FXVideo.onWake(el, (kind) => {
+      if (dead) { window.FXVideo.unreveal(el); return; }   // fell back: the video stays, no spinner
+      if (kind === 'go') { wantLive = true; if (glReady) reveal(); else { ensureGL(); follow(); } }
+      else { warm = true; ensureGL(); follow(); }
+    });
+  }
+  if (CAP) {
+    // One demo cycle from its start: its length P, the still K frames in (the reduced-motion one: crack
+    // open, gel swelling, products forming) where the video starts, and what the controls show.
+    attractReset();
+    const tl = [], c0 = cycleStarts;
+    let P = 0, K = -1, key = '';
+    for (let p = 0; p < 9000; p++) {
+      update(1 / 60);
+      if (cycleStarts > c0 + 1) { P = p; break; }
+      const c = active[active.length - 1];
+      if (K < 0 && c && c.tHeal >= 0 && t - c.tHeal > 1.7) K = p;
+      const e = [mode === 'heat' ? 1 : 0, readout(), powerBtn || powerAuto ? 1 : 0], k = JSON.stringify(e);
+      if (k !== key) { key = k; tl.push([p].concat(e)); }
+    }
+    const got = { P, K, tl };
+    window.__capTimeline = got;
+    if (JSON.stringify(got) !== JSON.stringify(VIDEO)) console.warn(TAG, 'VIDEO is stale; the capture made: ' + JSON.stringify(got));
+    // the video's frame f is cycle frame K + f; it loops exactly (P frames, no crossfade)
+    window.__capInfo = { frames: P, period: P, crossfade: 0 };
+    // (diagnostics for the capture tools: is the demo stepping once per frame, which cycle is it on)
+    window.__capState = () => ({ cycles: cycleStarts, updates: updN, t: +t.toFixed(4), mode, modeT: +modeT.toFixed(3), raf: !!raf, onScreen, active: active.length });
+    window.__capBegin = () => {
+      attractReset();
+      for (let i = 0; i < K; i++) update(1 / 60);
+      needsRender = true; lastT = 0;
+    };
+    attractReset();
+  }
 
   /* ── lifecycle ───────────────────────────────────── */
   const obs = [];
@@ -2896,7 +3177,8 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
   else on(window, 'resize', () => { resize(); kick(); });
   if ('IntersectionObserver' in window) {
     // GPU budget: set up within about 1.6 viewports (through the scheduler); released beyond about two
-    const ioNear = new IntersectionObserver((es) => { near = es[es.length - 1].isIntersecting; if (near) ensureGL(); }, { rootMargin: '160% 0px 160% 0px' });
+    // (over a video only once the visitor has touched the card)
+    const ioNear = new IntersectionObserver((es) => { near = es[es.length - 1].isIntersecting; if (near && (wantLive || warm)) ensureGL(); }, { rootMargin: '160% 0px 160% 0px' });
     const ioFar = new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) destroyGL(true); }, { rootMargin: '200% 0px 200% 0px' });
     const ioVis = new IntersectionObserver((es) => { onScreen = es[es.length - 1].isIntersecting; kick(); }, { rootMargin: '40px' });
     ioNear.observe(el); ioFar.observe(el); ioVis.observe(el);
@@ -2914,6 +3196,8 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
   }
   updateUI(true);
   resize();
-  if (rm) stillState();
+  if (rm && !VID) stillState();
+  if (VID) onVideoTime();
+  if (CAP) ensureGL();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (!dead && G) { frameCamera(); needsRender = true; kick(); } });
 }

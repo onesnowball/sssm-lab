@@ -14,8 +14,11 @@
    velocity blur on fast sway, AgX tone mapping with a split-tone grade, vignette and grain, and
    SMAA (three/addons) after tone mapping. Drift shows as a glow at the column ends, where the
    bending moment peaks; heavy damage spalls the cover, exposes the bars and sheds debris.
-   Falls back to the 2D canvas figure (assets/fx/shake.js, window.FX2D.shake) whenever three.js
-   or a WebGL context is unavailable, so the card is never blank.
+   Pre-rendered video first (assets/fx/fx-video.js): the card opens on a video of this very scene
+   (rendered offline by tools/capture/ in capture mode, see CAP and DEMO below), with the controls as
+   live HTML over it. The scene is only built when a visitor touches the card; it then picks up the
+   demo where the video is and fades in over it. If three.js or WebGL is unavailable, the video
+   stays and the controls go (cards without a video fall back to window.FX2D.shake if present).
    Setup (context, procedural textures, uploads, environment, shader compiles) runs in short chunks
    through assets/fx/fx-sched.js, one figure at a time; images decode off the main thread. */
 
@@ -66,6 +69,17 @@ const SUN_AZ = 1.12, SUN_EL = 0.46, SUN_I = 9.2;
 
 const reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 let uid = 0;
+// Offline render for the pre-rendered video (tools/capture/): built at once, top quality at the
+// capture's pixel ratio, no film grain (it only costs bitrate), the demo cycle on a fixed clock.
+const CAP = window.__FX_CAPTURE || null;
+const hasVideo = (el) => !CAP && !!(window.FXVideo && window.FXVideo.has(el));
+// The attract loop the video shows (and the live scene replays to hand over in step): from rest,
+// the same synthetic record starts LEAD frames in and again every PERIOD frames, so the motion is
+// periodic (it has decayed to well under a pixel before each start). The capture starts T0 steps of
+// 1/60 s after reset and takes PERIOD + XF frames; encode.mjs dissolves the last XF into the first,
+// so the video opens T0 + XF + 1 steps in. Record 126 at 0.4 g: peak storey drift about 1.2 % (amber
+// tint, a couple of flexural cracks, no debris); the video opens at that peak and loops every 9 s.
+const DEMO = { rec: 126, pga: 0.4, lead: 60, period: 540, t0: 120, xf: 60 };
 
 /* ── assets (CC0; shared ones live in assets/pr) ───── */
 const ASSET_URL = (f) => new URL('../pr/' + f, import.meta.url).href;
@@ -121,10 +135,37 @@ function loadAssets(THREE) {
 if (NODES.length && ROOT.classList.contains('webgl')) boot();
 
 async function boot() {
+  const vids = [];
   NODES.forEach((el) => {
     // the live card gets its accent from style.css ([data-fx="shake"]); the prototype mirrors it
     if (el.dataset.fx !== 'shake') el.style.setProperty('--fx-accent', '#ff5a5f');
     if (!el.dataset.fxMounted) el.dataset.fx3d = 'loading';
+    if (hasVideo(el)) { makeShell(el); vids.push(el); }
+  });
+  // Video cards: the controls are up at once, the scene is built only when the card is touched
+  // (fx-video.js), and a touch that comes before three.js has loaded is kept until it has.
+  let setReady;
+  const readyP = new Promise((r) => { setReady = r; });
+  const start = (el) => {
+    if (el._shakeMounting || el.dataset.fxMounted || el.dataset.fx3d === 'fallback') return;
+    el._shakeMounting = true;
+    readyP.then(async (R) => {
+      if (!R) return;
+      // the first live frame should look like the video, so wait for the textures (within reason)
+      await Promise.race([loadAssets(R.THREE), new Promise((r) => setTimeout(r, 8000))]);
+      await mount(el, R.THREE, loadAssets(R.THREE), R.S);
+    }).catch((err) => {
+      console.warn(TAG + ' WebGL figure failed; keeping the video.', err);
+      fallback(el);
+    }).finally(() => { el._shakeMounting = false; });
+  };
+  vids.forEach((el) => {
+    window.FXVideo.onWake(el, (kind) => {
+      const sh = el._shake;
+      if (!sh || sh.dead) { el.classList.remove('is-waking'); return; }
+      if (kind === 'go') sh.wantLive = true; else sh.warm = true;
+      if (sh.live) sh.live.wake(kind); else start(el);
+    });
   });
   let THREE;
   try {
@@ -132,13 +173,26 @@ async function boot() {
   } catch (err) {
     console.warn(TAG + ' three.js did not load; showing the 2D figure.', err);
     NODES.forEach(fallback);
+    setReady(null);
     return;
   }
-  const ap = loadAssets(THREE);
+  if (CAP) {
+    // everything the first captured frame shows must be in: textures, HDRI and the legend's font
+    const S = await loadSched();
+    await Promise.all([loadAssets(THREE), capFont()]);
+    for (const el of NODES) mount(el, THREE, assetsP, S).catch((err) => console.error(TAG + ' capture build failed', err));
+    return;
+  }
   const S = await loadSched();
+  setReady({ THREE, S });
+  // fetch the textures for video cards ahead of a touch once they are within ~2 viewports
+  vids.forEach((el) => whenNear(el, () => loadAssets(THREE)));
+  const rest = NODES.filter((el) => !el._shake);
+  if (!rest.length) return;
+  const ap = loadAssets(THREE);
   // give the textures a moment so the first frame is not bare; carry on without them if slow
   await Promise.race([ap, new Promise((r) => setTimeout(r, 4000))]);
-  for (const el of NODES) {
+  for (const el of rest) {
     if (el.dataset.fxMounted) continue;      // the 2D figure got there first
     // setup starts once the card is within ~2 viewports, in its scheduler slot
     el.dataset.fx3d = 'waiting';
@@ -150,6 +204,117 @@ async function boot() {
       });
     });
   }
+}
+
+// Capture stage only: the site loads Archivo from Google Fonts in index.html; the stage does not, and
+// the seismogram's legend baked into the video must use the same face as the live one.
+function capFont() {
+  let l = document.querySelector('link[href*="family=Archivo"]');
+  const css = l ? Promise.resolve() : new Promise((res) => {
+    l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = 'https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap';
+    l.onload = l.onerror = res;
+    document.head.appendChild(l);
+  });
+  const got = css.then(() => document.fonts.load(FONT)).then((f) => {
+    if (!f.length) console.error(TAG + ' capture: Archivo did not load; the legend would use a fallback face');
+  });
+  return Promise.race([got, new Promise((r) => setTimeout(r, 10000))]);
+}
+
+/* ── live HTML: controls, hint, scrim ──────────────── */
+function makeUI(id) {
+  const desc = document.createElement('span');
+  desc.id = 'fx-shake3d-desc-' + id;
+  desc.textContent = 'Drag sideways, or use the left and right arrow keys, to push the ground under the model.';
+  desc.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;';
+  // scrim: keeps the hint, seismogram and controls legible over a bright scene. The composite shader
+  // draws it (so it is in the video too); this CSS copy is only used without the post chain (direct).
+  const vig = document.createElement('div');
+  vig.setAttribute('aria-hidden', 'true');
+  vig.setAttribute('data-cap-hide', '');
+  vig.style.cssText = 'position:absolute;inset:0;z-index:1;pointer-events:none;' +
+    'background:linear-gradient(180deg, rgba(5,12,20,.62) 0, rgba(5,12,20,.28) 22%, rgba(5,12,20,0) 36%, rgba(5,12,20,0) 74%, rgba(5,12,20,.5) 100%);';
+  const hint = document.createElement('div');
+  hint.className = 'fx-hint';
+  hint.textContent = 'Press shake, or drag the ground';
+  hint.style.color = 'rgba(226,234,241,.86)';
+  const ui = document.createElement('div');
+  ui.className = 'fx-ui';
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'fx-btn'; btn.id = 'fx-shake3d-btn-' + id;
+  btn.textContent = 'Shake';
+  btn.setAttribute('aria-label', 'Run a synthetic ground motion');
+  const lab = document.createElement('label');
+  lab.className = 'fx-label';
+  lab.textContent = 'Intensity';
+  lab.style.color = 'rgba(226,234,241,.86)';
+  const range = document.createElement('input');
+  Object.assign(range, { type: 'range', className: 'fx-range', id: 'fx-shake3d-pga-' + id, min: String(PGA_MIN), max: String(PGA_MAX), step: '0.05' });
+  range.value = String(PGA_DEF);
+  lab.htmlFor = range.id;
+  range.setAttribute('aria-label', 'Intensity of the synthetic ground motion');
+  const ro = document.createElement('span');
+  ro.className = 'fx-readout'; ro.id = 'fx-shake3d-drift-' + id;
+  ro.title = 'Peak storey drift of the frame (illustrative)';
+  ro.textContent = 'Peak drift 0.0%';
+  ui.append(btn, lab, range, ro);
+  if (!document.getElementById('fx3d-shake-style')) {
+    const st = document.createElement('style');
+    st.id = 'fx3d-shake-style';
+    st.textContent = '.fx canvas.fx3d-stage:focus{outline:none}' +
+      '.fx canvas.fx3d-stage:focus-visible{outline:2px solid var(--fx-ink);outline-offset:-4px;border-radius:20px}';
+    document.head.appendChild(st);
+  }
+  return { id, desc, vig, hint, ui, btn, lab, range, ro };
+}
+
+// A video card gets its controls straight away, over the video. What a visitor does before the scene
+// is live (press Shake, move the slider, drag the ground) is kept here and applied once it is, in
+// build()'s reveal(); the slider simply keeps its value.
+function makeShell(el) {
+  const sh = Object.assign(makeUI(++uid), { el, wantLive: false, warm: false, revealed: false, live: null, dead: false, pend: { shake: false, drag: null } });
+  sh.ro.style.visibility = 'hidden';           // the peak drift belongs to a live run
+  sh.nodes = [sh.hint, sh.ui, sh.desc];          // the scrim is in the video (and the canvas)
+  el.append(...sh.nodes);
+  el.style.cursor = 'grab';
+  // the live layout's narrow-card rules (build()'s resize() and layoutStrip()), so nothing moves at reveal
+  if ('ResizeObserver' in window) {
+    new ResizeObserver(() => {
+      const w = el.clientWidth;
+      if (!w || sh.live) return;
+      sh.lab.style.display = w < 400 ? 'none' : '';
+      sh.hint.style.display = w >= 280 ? '' : 'none';
+    }).observe(el);
+  }
+  // Whether the scene was live when a press or key began: build()'s Shake handler reads it. Registered
+  // before fx-video.js's own listeners, so it runs before a wake can reveal the scene.
+  const mark = () => { sh.gesture = { revealed: sh.revealed }; };
+  el.addEventListener('pointerdown', mark, true);
+  el.addEventListener('keydown', mark, true);
+  const idle = () => sh.revealed || sh.dead;
+  el.addEventListener('pointerdown', (e) => {
+    if (idle() || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.target.closest && e.target.closest('button, input, a, label')) return;
+    sh.pend.drag = { pid: e.pointerId, x0: e.clientX, x: e.clientX, on: true };
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+  el.addEventListener('pointermove', (e) => {
+    const d = sh.pend.drag;
+    if (!idle() && d && d.on && e.pointerId === d.pid) d.x = e.clientX;
+  });
+  const end = (e) => {
+    const d = sh.pend.drag;
+    if (!idle() && d && d.on && e.pointerId === d.pid) d.on = false;
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('lostpointercapture', end);
+  // a cancelled touch is a page scroll, not a push
+  el.addEventListener('pointercancel', (e) => { const d = sh.pend.drag; if (!idle() && d && e.pointerId === d.pid) sh.pend.drag = null; });
+  sh.btn.addEventListener('click', () => { if (!idle()) sh.pend.shake = true; });
+  el._shake = sh;
+  return sh;
 }
 
 function whenNear(el, fn) {
@@ -195,6 +360,15 @@ async function compileBatched(THREE, r, scene, camera, Y, target, per = 4, alive
 function fallback(el) {
   if (el._fx3dTeardown) { try { el._fx3dTeardown(); } catch (e) { /* ignore */ } }
   el.dataset.fx3d = 'fallback';
+  const sh = el._shake;
+  if (sh) {
+    // a video card keeps its video; with no live scene behind them the controls would do nothing
+    sh.dead = true;
+    sh.nodes.forEach((n) => n.remove());
+    el.style.cursor = '';
+    if (window.FXVideo) window.FXVideo.unreveal(el);
+    return;
+  }
   if (el.dataset.fxMounted) return;
   if (window.FX2D && typeof window.FX2D.shake === 'function') window.FX2D.shake(el);
 }
@@ -485,12 +659,20 @@ async function mount(el, THREE, assetsPromise, S) {
     again = true;
   } finally {
     done();
-    if (again && !el.dataset.fxMounted) whenNear(el, () => { if (!el.dataset.fxMounted) mount(el, THREE, assetsPromise, S).catch((err) => { console.warn(TAG + ' WebGL figure failed; showing the 2D figure.', err); fallback(el); }); });
+    if (again && !el.dataset.fxMounted) {
+      const sh = el._shake;
+      if (sh) {                                      // a video card: back to the video until the next touch
+        sh.wantLive = sh.warm = false; sh.pend.shake = false; sh.pend.drag = null;
+        if (!sh.dead) window.FXVideo.unreveal(el);
+      } else whenNear(el, () => { if (!el.dataset.fxMounted) mount(el, THREE, assetsPromise, S).catch((err) => { console.warn(TAG + ' WebGL figure failed; showing the 2D figure.', err); fallback(el); }); });
+    }
   }
 }
 
 async function build(el, THREE, assetsPromise, S) {
-  const id = ++uid;
+  const sh = el._shake || null;              // a video card's controls, made by makeShell()
+  const VID = !!sh;
+  const id = sh ? sh.id : ++uid;
   const rm = !!(reduceMQ && reduceMQ.matches);
   // Each yield also checks for cancellation: the first build throws CANCELLED once the card is far
   // away (see farWatch); a restore stops when release() bumps `gen`.
@@ -498,20 +680,21 @@ async function build(el, THREE, assetsPromise, S) {
   const Y = async () => { await S.yieldToMain(); if (cancelled) throw CANCELLED; };
   let building = true;               // no frames are drawn while setup (or a restore) is under way
   let gen = 0;                       // bumped by release(): a restore in flight sees it and stops
-  const farWatch = 'IntersectionObserver' in window ? new IntersectionObserver((es) => {
+  const farWatch = 'IntersectionObserver' in window && !CAP ? new IntersectionObserver((es) => {
     if (!es[es.length - 1].isIntersecting && building) cancelled = true;
   }, { rootMargin: '200% 0px' }) : null;
   if (farWatch) farWatch.observe(el);
   const q = new URLSearchParams(location.search);
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const lowMem = !!(navigator.deviceMemory && navigator.deviceMemory <= 4);
-  const tier = q.get('fxtier') === 'low' || q.get('fxtier') === 'high' ? q.get('fxtier') : (coarse || lowMem ? 'low' : 'high');
+  const tier = CAP ? 'high' : q.get('fxtier') === 'low' || q.get('fxtier') === 'high' ? q.get('fxtier') : (coarse || lowMem ? 'low' : 'high');
   const HI = tier === 'high';
   const DUST_MAX = HI ? 380 : 180, DEB_MAX = HI ? 56 : 28;
 
   // Renderer first: if no context can be made this throws before anything touches the DOM.
-  // restore() makes it again whenever the card comes back near the screen after release().
-  // `canvas` is whatever fills the slot: the live WebGL canvas, or the poster while released.
+  // restore() makes it again whenever the card comes back near the screen after release() (a video
+  // card: at the next touch). `canvas` is whatever fills the slot: the live WebGL canvas, or the
+  // poster while released (a video card has no poster: the video is the still).
   let canvas = null, renderer = null, poster = null, envRT = null;
   let direct = false;                                    // direct: no float targets, so no post chain
   let smaa = null;                                       // SMAA after tone mapping (if the addon loaded)
@@ -538,7 +721,7 @@ async function build(el, THREE, assetsPromise, S) {
   let dead = false, raf = 0;
   el._fx3dAbort = abortBuild;
   // Left mid-build (CANCELLED): give back the context and everything made so far. Parts not built
-  // yet are simply skipped.
+  // yet are simply skipped. A video card's controls stay: they belong to the card.
   function abortBuild() {
     dead = true;
     if (farWatch) farWatch.disconnect();
@@ -548,7 +731,8 @@ async function build(el, THREE, assetsPromise, S) {
     try { if (envRT) envRT.dispose(); } catch (e) { /* ignore */ }
     try { if (key.shadow.map) key.shadow.map.dispose(); } catch (e) { /* ignore */ }
     try { renderer.domElement.removeEventListener('webglcontextlost', onLost); renderer.dispose(); renderer.forceContextLoss(); } catch (e) { /* ignore */ }
-    try { [canvas, vig, strip, hint, ui, desc].forEach((n) => n.remove()); } catch (e) { /* ignore */ }
+    try { ownNodes().forEach((n) => n.remove()); } catch (e) { /* ignore */ }
+    cleanups.forEach((f) => { try { f(); } catch (e) { /* ignore */ } });
     delete el.dataset.fxMounted;
     delete el._fx3dAbort;
     el.dataset.fx3d = 'waiting';
@@ -567,12 +751,9 @@ async function build(el, THREE, assetsPromise, S) {
   const C3 = (c) => new THREE.Color().setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace);
 
   /* DOM */
-  const desc = document.createElement('span');
-  desc.id = 'fx-shake3d-desc-' + id;
-  desc.textContent = 'Drag sideways, or use the left and right arrow keys, to push the ground under the model.';
-  desc.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;';
+  const { desc, vig, hint, ui, btn, lab, range, ro } = sh || makeUI(id);
   function dressCanvas(cvs) {
-    cvs.className = 'fx3d-stage';
+    cvs.className = VID ? 'fx3d-stage fx-live' : 'fx3d-stage';   // fx-live: hidden over the video until reveal()
     cvs.tabIndex = 0;
     cvs.setAttribute('role', 'button');
     cvs.setAttribute('aria-label', 'Push the ground by hand');
@@ -582,48 +763,14 @@ async function build(el, THREE, assetsPromise, S) {
     cvs.addEventListener('webglcontextlost', onLost);
   }
   dressCanvas(canvas);
-  // scrims: keep the hint, seismogram and controls legible over a bright scene
-  const vig = document.createElement('div');
-  vig.setAttribute('aria-hidden', 'true');
-  vig.style.cssText = 'position:absolute;inset:0;z-index:1;pointer-events:none;' +
-    'background:linear-gradient(180deg, rgba(5,12,20,.62) 0, rgba(5,12,20,.28) 22%, rgba(5,12,20,0) 36%, rgba(5,12,20,0) 74%, rgba(5,12,20,.5) 100%);';
+  // the seismogram is drawn from the live state: baked into the video, and over a video card it only
+  // shows (fading in with the canvas) once the scene is live
   const strip = document.createElement('canvas');
   strip.setAttribute('aria-hidden', 'true');
-  strip.style.cssText = 'right:auto;bottom:auto;z-index:1;pointer-events:none;';
+  strip.style.cssText = 'right:auto;bottom:auto;z-index:1;pointer-events:none;' + (VID ? 'opacity:0;transition:opacity .45s var(--ease);' : '');
   const sctx = strip.getContext('2d');
-
-  const hint = document.createElement('div');
-  hint.className = 'fx-hint';
-  hint.textContent = 'Press shake, or drag the ground';
-  hint.style.color = 'rgba(226,234,241,.86)';
-  const ui = document.createElement('div');
-  ui.className = 'fx-ui';
-  const btn = document.createElement('button');
-  btn.type = 'button'; btn.className = 'fx-btn'; btn.id = 'fx-shake3d-btn-' + id;
-  btn.textContent = 'Shake';
-  btn.setAttribute('aria-label', 'Run a synthetic ground motion');
-  const lab = document.createElement('label');
-  lab.className = 'fx-label';
-  lab.textContent = 'Intensity';
-  lab.style.color = 'rgba(226,234,241,.86)';
-  const range = document.createElement('input');
-  Object.assign(range, { type: 'range', className: 'fx-range', id: 'fx-shake3d-pga-' + id, min: String(PGA_MIN), max: String(PGA_MAX), step: '0.05' });
-  range.value = String(PGA_DEF);
-  lab.htmlFor = range.id;
-  range.setAttribute('aria-label', 'Intensity of the synthetic ground motion');
-  const ro = document.createElement('span');
-  ro.className = 'fx-readout'; ro.id = 'fx-shake3d-drift-' + id;
-  ro.title = 'Peak storey drift of the frame (illustrative)';
-  ro.textContent = 'Peak drift 0.0%';
-  ui.append(btn, lab, range, ro);
-
-  if (!document.getElementById('fx3d-shake-style')) {
-    const st = document.createElement('style');
-    st.id = 'fx3d-shake-style';
-    st.textContent = '.fx canvas.fx3d-stage:focus{outline:none}' +
-      '.fx canvas.fx3d-stage:focus-visible{outline:2px solid var(--fx-ink);outline-offset:-4px;border-radius:20px}';
-    document.head.appendChild(st);
-  }
+  // the nodes this build put in the card (a video card's controls are the shell's)
+  const ownNodes = () => (VID ? [canvas, vig, strip] : [canvas, vig, strip, hint, ui, desc]).filter(Boolean);
 
   /* scene */
   const scene = new THREE.Scene();
@@ -1202,7 +1349,7 @@ async function build(el, THREE, assetsPromise, S) {
     gx: new Float32Array(DEB_MAX), moving: 0,
   };
   const dLast = new Float64Array(3);
-  const rnd = mulberry32(20261224);
+  let rnd = mulberry32(20261224);          // reseeded by resetSim(), so a replay draws the same dust
 
   /* dust (world coordinates), drawn in its own half-resolution pass with soft depth */
   const DU = {
@@ -1252,7 +1399,7 @@ async function build(el, THREE, assetsPromise, S) {
         float m = texture2D(tPuff, vUv).r;
         float a = m * vA;
         if (a < 0.002) discard;
-        float d = texture2D(tDepth, gl_FragCoord.xy / uRes).r;
+        float d = texture2D(tDepth, (floor(gl_FragCoord.xy) + 0.25) / uRes).r;   // a depth texel's centre (half-res pass)
         float sz = uNear * uFar / (uFar - d * (uFar - uNear));
         a *= clamp((sz - vZ) / uSoft, 0.0, 1.0);
         vec3 V = normalize(vWP - uCamPos);
@@ -1306,11 +1453,15 @@ async function build(el, THREE, assetsPromise, S) {
       }
       float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
       void main() {
-        float d0 = texture2D(tDepth, (floor(vUv * uFull) + 0.5) / uFull).r;
+        // This pass is half resolution: vUv sits exactly on the edge between two depth texels, where
+        // the snap above can flip with rounding from row to row (horizontal stripes on the ground at
+        // some canvas sizes). Take the depth texel from the integer pixel instead, and offset from it.
+        vec2 uv0 = (floor(gl_FragCoord.xy) * 2.0 + 0.5) / uFull;
+        float d0 = texture2D(tDepth, uv0).r;
         if (d0 >= 0.99999) { gl_FragColor = vec4(1.0, 1e4, 0.0, 1.0); return; }
-        vec3 P = vpos(vUv);
-        vec3 pr = vpos(vUv + vec2(uTexel.x, 0.0)), pl = vpos(vUv - vec2(uTexel.x, 0.0));
-        vec3 pu = vpos(vUv + vec2(0.0, uTexel.y)), pd = vpos(vUv - vec2(0.0, uTexel.y));
+        vec3 P = vpos(uv0);
+        vec3 pr = vpos(uv0 + vec2(uTexel.x, 0.0)), pl = vpos(uv0 - vec2(uTexel.x, 0.0));
+        vec3 pu = vpos(uv0 + vec2(0.0, uTexel.y)), pd = vpos(uv0 - vec2(0.0, uTexel.y));
         vec3 dx = abs(pr.z - P.z) < abs(P.z - pl.z) ? pr - P : P - pl;
         vec3 dy = abs(pu.z - P.z) < abs(P.z - pd.z) ? pu - P : P - pd;
         vec3 N = normalize(cross(dx, dy));
@@ -1321,7 +1472,7 @@ async function build(el, THREE, assetsPromise, S) {
         for (int i = 0; i < NS; i++) {
           float t = (float(i) + 0.5) / float(NS);
           float a = ang + float(i) * 2.399963;
-          vec3 Q = vpos(vUv + vec2(cos(a), sin(a)) * t * rUv);
+          vec3 Q = vpos(uv0 + vec2(cos(a), sin(a)) * t * rUv);
           vec3 v = Q - P;
           float vv = dot(v, v), vn = dot(v, N);
           float f = max(r2 - vv, 0.0);
@@ -1393,7 +1544,7 @@ async function build(el, THREE, assetsPromise, S) {
     tColor: { value: null }, tAO: { value: null }, tBloom: { value: null }, tDust: { value: null }, tDepth: { value: null },
     uAO: { value: 0.85 }, uBloom: { value: 0.2 }, uDust: { value: 0 }, uExposure: { value: 0.95 },
     uPow: { value: 1.35 }, uSat: { value: 1.16 }, uVig: { value: 0.32 }, uCA: { value: HI ? 0.0022 : 0 },
-    uGrain: { value: 0.03 }, uSeed: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
+    uGrain: { value: CAP ? 0 : 0.03 }, uSeed: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
     uMB: { value: 0 }, uInvVP: { value: new THREE.Matrix4() }, uVP: { value: new THREE.Matrix4() },
     uBaseX: { value: 0 }, uBaseV: { value: 0 }, uStV: { value: new THREE.Vector3() },
     uContV: { value: 0 }, uShutter: { value: 1 / 90 },
@@ -1409,6 +1560,13 @@ async function build(el, THREE, assetsPromise, S) {
       uniform float uMB; uniform mat4 uInvVP; uniform mat4 uVP; uniform float uBaseX; uniform float uBaseV;
       uniform vec3 uStV; uniform float uContV; uniform float uShutter;
       varying vec2 vUv;
+      // The card's scrim, which keeps the hint, seismogram and controls legible over the bright scene:
+      // CSS linear-gradient(180deg, rgba(5,12,20,.62) 0, .28 22%, 0 36%, 0 74%, .5 100%), blended in
+      // display space as CSS does. Drawn here rather than as a div over the canvas, so the pre-rendered
+      // video carries it under the seismogram exactly as the live card does.
+      float scrim(float t) {
+        return t < 0.22 ? mix(0.62, 0.28, t / 0.22) : t < 0.36 ? mix(0.28, 0.0, (t - 0.22) / 0.14) : t < 0.74 ? 0.0 : mix(0.0, 0.5, (t - 0.74) / 0.26);
+      }
       const mat3 R2020_TO_SRGB = mat3(vec3(1.6605, -0.1246, -0.0182), vec3(-0.5876, 1.1329, -0.1006), vec3(-0.0728, -0.0083, 1.1187));
       const mat3 SRGB_TO_R2020 = mat3(vec3(0.6274, 0.0691, 0.0164), vec3(0.3293, 0.9195, 0.0880), vec3(0.0433, 0.0113, 0.8956));
       vec3 agxContrast(vec3 x) {
@@ -1486,6 +1644,7 @@ async function build(el, THREE, assetsPromise, S) {
         float n = hash12(gl_FragCoord.xy + uSeed * 61.7) + hash12(gl_FragCoord.yx * 1.37 + uSeed * 13.1) - 1.0;
         float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
         col += n * uGrain * (1.0 - 0.7 * l);
+        col = mix(col, vec3(5.0, 12.0, 20.0) / 255.0, scrim(1.0 - vUv.y));
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
@@ -1546,7 +1705,9 @@ async function build(el, THREE, assetsPromise, S) {
     renderer.clear();
     renderer.render(scene, camera);
     const dTex = PP.main.depthTexture;
-    // ambient obscurance
+    // ambient obscurance (left out on the cheapest live setting, see stepDown())
+    compU.uAO.value = aqCheap ? 0 : 0.85;
+    if (!aqCheap) {
     mAO.uniforms.tDepth.value = dTex;
     mAO.uniforms.uProjInv.value.copy(camera.projectionMatrixInverse);
     mAO.uniforms.uPS.value.set(camera.projectionMatrix.elements[0] * 0.5, camera.projectionMatrix.elements[5] * 0.5);
@@ -1556,6 +1717,7 @@ async function build(el, THREE, assetsPromise, S) {
     mAOBlur.uniforms.tAO.value = PP.ao.texture;
     mAOBlur.uniforms.uTexel.value.set(1 / PP.ao.width, 1 / PP.ao.height);
     pass(mAOBlur, PP.aoB);
+    }
     // dust
     const hasDust = DU.n > 0;
     if (hasDust) {
@@ -1589,7 +1751,7 @@ async function build(el, THREE, assetsPromise, S) {
     compU.uSeed.value = rm ? 0 : (frameSeed = (frameSeed + 1) % 997);
     vpM.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     compU.uVP.value.copy(vpM); compU.uInvVP.value.copy(vpM).invert();
-    if (smaa && PP.ldr) {
+    if (smaa && PP.ldr && !aqCheap) {
       pass(mComp, PP.ldr);
       renderer.setClearColor(0x000000, 0);
       smaa.render(renderer, null, PP.ldr);
@@ -1605,7 +1767,10 @@ async function build(el, THREE, assetsPromise, S) {
   const accB = new Float32Array(NS), drB = new Float32Array(NS);
   let head = 0, count = 0, seed = 0;
   let onScreen = false, docVisible = !document.hidden, lastT = 0;
-  let autoplay = !rm, autoT = 1.1, engaged = false;
+  // a video card's own demo is the video; once live, the visitor drives it
+  let autoplay = !rm && !VID && !CAP, autoT = 1.1, engaged = false;
+  let demo = false, demoF = 0, demoRec = null, demoCal = null;   // the attract loop (DEMO), see demoTick()
+  let revealed = false;                              // a video card: the live canvas is showing
   let roText = '', btnState = '', hover = false, hoverA = 0, narrow = false;
   const tintLvl = new Float64Array(3), dmgVis = new Float64Array(3);
   let pga = PGA_DEF;
@@ -1615,7 +1780,7 @@ async function build(el, THREE, assetsPromise, S) {
   let baseXd = 0, baseVd = 0;                        // drawn base position and velocity (scene units)
   const stVd = new Float64Array(3), stXd = new Float64Array(3);
 
-  let W = 0, H = 0, dpr = 1, resScale = 1, pxPerUnit = 100;
+  let W = 0, H = 0, dpr = 1, resScale = 1, pxPerUnit = 100, aqCheap = false;
   let SY = 38, SW = 100, SH = 40, sdpr = 1;
   const legendCv = document.createElement('canvas'), penCv = document.createElement('canvas');
 
@@ -1660,7 +1825,7 @@ async function build(el, THREE, assetsPromise, S) {
     hint.style.display = showHint ? '' : 'none';
     SY = showHint ? (W < 420 ? 34 : 38) : 12;
     SH = clamp(Math.round(H * 0.125), 28, 72); SW = W - 24;
-    sdpr = Math.min(2, window.devicePixelRatio || 1);
+    sdpr = CAP ? CAP.dpr || 2 : Math.min(2, window.devicePixelRatio || 1);
     strip.width = Math.max(1, Math.round(SW * sdpr)); strip.height = Math.max(1, Math.round(SH * sdpr));
     Object.assign(strip.style, { left: '12px', top: SY + 'px', width: SW + 'px', height: SH + 'px' });
     let c = legendCv.getContext('2d');
@@ -1741,13 +1906,13 @@ async function build(el, THREE, assetsPromise, S) {
     if (!w || !h) return;
     W = w; H = h;
     const small = W < 560;
-    dpr = Math.min(1.5, window.devicePixelRatio || 1) * resScale;
+    dpr = CAP ? CAP.dpr || 2 : Math.min(1.5, window.devicePixelRatio || 1) * resScale;
     if (renderer) {
       renderer.setPixelRatio(dpr); renderer.setSize(W, H, false);
       const bw = renderer.domElement.width, bh = renderer.domElement.height;
       if (!direct && (bw !== PP.w || bh !== PP.h || !PP.main)) makeTargets(bw, bh);
     }
-    const ms = small || !HI ? 1024 : 2048;
+    const ms = small || !HI || aqCheap ? 1024 : 2048;
     if (key.shadow.mapSize.x !== ms) {
       key.shadow.mapSize.set(ms, ms);
       if (key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; }
@@ -1775,6 +1940,49 @@ async function build(el, THREE, assetsPromise, S) {
   function applyGain() { recGain = (recGentle ? 0.6 : 1) * pga * G / recPag; }
   function stopPlay() { playing = false; fadeOut = false; }
   function resetDamage() { clearDamage(F); dLast.fill(0); DB.n = 0; DB.moving = 0; debMesh.count = 0; }
+
+  // The attract loop the pre-rendered video shows: from rest, DEMO.rec at DEMO.pga starts DEMO.lead
+  // frames in and again every DEMO.period frames (one call per 1/60 s step). Each start also
+  // reseeds the dust, so every run of the loop looks the same.
+  function demoTick() {
+    const k = demoF - DEMO.lead;
+    demoF++;
+    if (k < 0 || k % DEMO.period) return;
+    if (!demoRec) { demoRec = makeRecord(DEMO.rec); demoCal = calibrate(demoRec); }
+    rec = demoRec; recPag = demoCal.pag; recGentle = false;
+    recGain = DEMO.pga * G / recPag;
+    recT = 0; playing = true; fadeOut = false; fadeMul = 1;
+    resetDamage();
+    rnd = mulberry32(20261225); DU.acc = 0;
+  }
+  // The state a fresh build starts in: the demo, and the replay that hands the video over, start here.
+  function resetSim() {
+    F.u.fill(0); F.v.fill(0); F.a.fill(0); clearDamage(F);
+    CNT.u = CNT.v = CNT.a = 0; TB.xg = TB.vg = TB.ag = 0;
+    rec = null; playing = false; recT = 0; fadeOut = false; fadeMul = 1; playMix = 0;
+    dragging = false; pid = -1; handBase = handT = handF = 0; kbdT = 0;
+    accT = 0; sampleAcc = 0; clock = 0; quiet = NS; act = 0;
+    accB.fill(0); drB.fill(0); head = 0; count = NS;   // a flat trace right across, as after a long calm
+    tintLvl.fill(0); dmgVis.fill(0); dLast.fill(0);
+    shk = shkV = 0; baseXd = baseVd = 0; stVd.fill(0); stXd.fill(0);
+    parX = parY = parTX = parTY = 0; hoverA = 0;
+    DU.n = 0; DU.acc = 0; DB.n = 0; DB.moving = 0; debMesh.count = 0;
+    rnd = mulberry32(20261224);
+    autoplay = false; demoF = 0;
+  }
+  // The video's frame at time t is the demo DEMO.t0 + DEMO.xf + 1 + 60 t steps after resetSim()
+  // (capture frame f is drawn after t0 + f + 1 steps; encode.mjs starts the video at frame xf), and
+  // the model is deterministic: replay it to that moment (about a millisecond per simulated second).
+  function syncToVideo() {
+    const t = window.FXVideo.time(el);
+    const n = DEMO.t0 + DEMO.xf + 1 + Math.round(t * 60);
+    const hv = hover, px = parTX, py = parTY;
+    resetSim();
+    hover = false; demo = true;
+    for (let i = 0; i < n; i++) advance(1 / 60);
+    demo = false;                                    // the run under way finishes; no new one starts
+    hover = hv; parTX = px; parTY = py;              // hover outline and parallax ease in from here
+  }
 
   function push() {
     accB[head] = Math.tanh(TB.ag / ACC_FS);
@@ -1971,6 +2179,7 @@ async function build(el, THREE, assetsPromise, S) {
   const hoverGoal = () => (dragging ? 1 : hover ? 0.6 : 0);
   function advance(dt) {
     if (autoplay) { autoT -= dt; if (autoT <= 0) { autoplay = false; startQuake(true); } }
+    if (demo) demoTick();
     accT += dt;
     let n = 0;
     while (accT >= H_SUB && n < 60) { accT -= H_SUB; substep(H_SUB); n++; }
@@ -2070,7 +2279,7 @@ async function build(el, THREE, assetsPromise, S) {
     outlineMat.color.copy(cRed).multiplyScalar(1.5);
     placeCamera(AZ0 + parX * 0.06, EL0 - parY * 0.035, shk, shk * 0.35);
     // motion blur inputs (drawn velocities, scene units per second)
-    const mb = HI && !rm && (Math.abs(baseVd) > 0.25 || Math.abs(stVd[2]) > 0.5);
+    const mb = HI && !rm && !aqCheap && (Math.abs(baseVd) > 0.25 || Math.abs(stVd[2]) > 0.5);
     compU.uMB.value = mb ? 1 : 0;
     compU.uBaseX.value = baseXd; compU.uBaseV.value = baseVd;
     compU.uStV.value.set(stVd[0], stVd[1], stVd[2]);
@@ -2080,6 +2289,7 @@ async function build(el, THREE, assetsPromise, S) {
   }
 
   function updateUI() {
+    if (VID && !revealed) return;                    // over the video the controls keep their resting state
     const pk = Math.max(F.pk[0], F.pk[1], F.pk[2]) * 100;
     const t = (narrow ? 'Drift ' : 'Peak drift ') + (pk > 5 ? '>5%' : pk.toFixed(1) + '%');
     if (t !== roText) { roText = t; ro.textContent = t; }
@@ -2100,11 +2310,36 @@ async function build(el, THREE, assetsPromise, S) {
     updateUI();
   }
 
-  // Adaptive resolution: render fewer pixels (never below 60 %) only when both the GPU timer and the
-  // frame rate say the card is slow. Either alone misleads: rAF intervals stretch on hidden or
-  // throttled pages, and ANGLE/Metal timer queries read high when the GPU idles between frames or is
-  // shared. Without the timer extension (Safari), the resolution stays fixed.
+  // GPU time per frame where the timer extension exists (for the debug hook only: ANGLE/Metal timer
+  // queries read high when the GPU idles between frames or is shared).
   let tq = null, gpuMs = 0, dtSum = 0, dtN = 0;
+  // Adaptive quality: while the scene runs on screen, if the median frame interval over about a second
+  // is above 22 ms, step down without making a new context: fewer pixels first, then the costlier
+  // effects (motion blur, chromatic fringe, ambient obscurance, SMAA, the larger shadow map), then
+  // fewer pixels again. The median ignores a stray long frame; the frames just after a (re)start, which
+  // include first uploads, are skipped.
+  const AQ = { dts: [], skip: 0, level: 0 };
+  function adaptReset() { AQ.dts.length = 0; AQ.skip = 15; }
+  function adaptSample(dt) {
+    if (CAP || rm) return;
+    if (AQ.skip > 0) { AQ.skip--; return; }
+    AQ.dts.push(dt);
+    if (AQ.dts.length < 60) return;
+    const s = AQ.dts.slice().sort((a, b) => a - b), med = s[s.length >> 1];
+    AQ.dts.length = 0;
+    if (med > 0.022) stepDown();
+  }
+  function stepDown() {
+    const L = AQ.level + 1;
+    if (L === 1) resScale = 0.8;
+    else if (L === 2) resScale = 0.66;
+    else if (L === 3) { aqCheap = true; compU.uCA.value = 0; }
+    else if (L === 4) resScale = 0.5;
+    else return;
+    AQ.level = L;
+    resize();
+    adaptReset();
+  }
   function initTimer() {
     tq = null;
     try {
@@ -2131,17 +2366,23 @@ async function build(el, THREE, assetsPromise, S) {
     if (tq.n >= 40) {
       gpuMs = tq.sum / tq.n; tq.sum = 0; tq.n = 0;
       const dtAvg = dtN ? dtSum / dtN : 0; dtSum = 0; dtN = 0;
-      // two slow windows in a row (a single one can be another tab or a clock ramp)
-      tq.slow = gpuMs > 16 && dtAvg > 1 / 40 ? (tq.slow || 0) + 1 : 0;
-      if (!rm && tq.slow >= 2 && resScale > 0.62) { tq.slow = 0; resScale = Math.max(0.6, resScale * 0.84); resize(); }
+      tq.dtAvg = dtAvg;                  // reported by the debug hook; adaptSample() decides the quality
     }
   }
+  // Over a video card the loop runs only while the live canvas shows. In capture every frame is one
+  // fixed step of the virtual clock (tools/capture/timeshim.js), and the loop never idles.
   function frameLoop(now) {
     raf = 0;
-    if (dead || !renderer) return;
+    if (dead || !renderer || (VID && !revealed)) { lastT = 0; return; }
+    if (CAP) {
+      advance(1 / (CAP.fps || 60));
+      renderNow();
+      raf = requestAnimationFrame(frameLoop);
+      return;
+    }
     if (!onScreen || !docVisible) { lastT = 0; return; }
     let dt = lastT ? (now - lastT) / 1000 : 1 / 60;
-    if (lastT && dt < 0.25) { dtSum += dt; dtN++; }
+    if (lastT && dt < 0.25) { dtSum += dt; dtN++; adaptSample(dt); }
     lastT = now;
     dt = clamp(dt, 0, 0.05);
     advance(dt);
@@ -2150,12 +2391,19 @@ async function build(el, THREE, assetsPromise, S) {
     else lastT = 0;
   }
   function kick() {
-    if (!raf && !dead && renderer && !building && onScreen && docVisible && W && busy()) { lastT = 0; raf = requestAnimationFrame(frameLoop); }
+    if (raf || dead || !renderer || building || !W || (VID && !revealed)) return;
+    if (CAP || (onScreen && docVisible && busy())) {
+      lastT = 0;
+      if (AQ.skip < 3) AQ.skip = 3;                  // the first frames after a pause can be long
+      raf = requestAnimationFrame(frameLoop);
+    }
   }
 
   /* input */
   const on = (t, ev, fn, opt) => { t.addEventListener(ev, fn, opt); cleanups.push(() => t.removeEventListener(ev, fn, opt)); };
+  // Over a video card, input before reveal() is the shell's (makeShell); reveal() applies it.
   on(el, 'pointerdown', (e) => {
+    if (VID && !revealed) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (e.target.closest && e.target.closest('button, input, a, label')) return;
     engaged = true; autoplay = false;
@@ -2167,6 +2415,7 @@ async function build(el, THREE, assetsPromise, S) {
     kick();
   });
   on(el, 'pointermove', (e) => {
+    if (VID && !revealed) return;
     if (e.pointerType === 'mouse' && W) {
       const r = el.getBoundingClientRect();
       parTX = clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1);
@@ -2209,8 +2458,13 @@ async function build(el, THREE, assetsPromise, S) {
     }
   }
   on(btn, 'click', () => {
+    if (VID && !revealed) return;                    // kept by the shell and applied by reveal()
+    // the press that woke the scene was made on a button that said Shake, whatever the replayed
+    // demo shows now
+    const woke = VID && sh.gesture && !sh.gesture.revealed;
+    if (VID) sh.gesture = null;
     engaged = true; autoplay = false;
-    if (playing && !fadeOut) fadeOut = true;
+    if (playing && !fadeOut && !woke) fadeOut = true;
     else startQuake(false);
     updateUI();
     kick();
@@ -2225,7 +2479,7 @@ async function build(el, THREE, assetsPromise, S) {
   syncRange();
 
   /* lifecycle */
-  let resizeObs = null, io = null;
+  let resizeObs = null, io = null, losses = 0;
   function teardown() {
     dead = true;
     if (raf) cancelAnimationFrame(raf);
@@ -2239,23 +2493,84 @@ async function build(el, THREE, assetsPromise, S) {
     if (envRT) envRT.dispose();
     if (key.shadow.map) key.shadow.map.dispose();
     try { if (renderer) renderer.dispose(); } catch (e) { /* ignore */ }
-    [canvas, vig, strip, hint, ui, desc].forEach((n) => n.remove());
+    ownNodes().forEach((n) => n.remove());
+    if (VID) sh.live = null;
     delete el.dataset.fxMounted;
     delete el._fx3dTeardown;
   }
   el._fx3dTeardown = teardown;
 
-  // A real loss (driver reset, too many contexts): the 2D figure. release() unhooks this first,
-  // so giving the context back on purpose never lands here.
+  // A real loss (driver reset, too many contexts). release() unhooks this first, so giving the context
+  // back on purpose never lands here. A video card goes back to its video (the next touch makes the
+  // context again) and keeps it, without controls, after repeated losses; other cards take the 2D figure.
   function onLost(e) {
     e.preventDefault();
-    console.warn(TAG + ' WebGL context lost; switching to the 2D figure.');
-    setTimeout(() => fallback(el), 0);
+    if (!VID) {
+      console.warn(TAG + ' WebGL context lost; switching to the 2D figure.');
+      setTimeout(() => fallback(el), 0);
+      return;
+    }
+    console.warn(TAG + ' WebGL context lost; back to the video.');
+    losses++;
+    if (building) gen++;                 // a restore in flight stops
+    const r = renderer;
+    if (r) {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (canvas) canvas.remove();
+      if (dragging) { dragging = false; pid = -1; }
+      giveBack(r);
+    }
+    toVideo();
+    if (losses > 2) setTimeout(() => fallback(el), 0);
+  }
+
+  /* pre-rendered video: waking, revealing, going back */
+  const placeCanvas = (cv) => { const v = window.FXVideo.video(el); el.insertBefore(cv, v ? v.nextSibling : el.firstChild); };
+  // Fade the live scene in over the video, from the frame the visitor was looking at, then apply what
+  // they did to wake it: a press of Shake starts a new run from that state at the slider's intensity,
+  // a drag that is still held pushes the ground from where the pointer went down (one already let go
+  // gives a push its way), and a plain click just takes over.
+  function reveal() {
+    if (!VID || revealed || dead || !renderer || building || !canvas || !canvas.isConnected) return;
+    revealed = true; sh.revealed = true;
+    syncToVideo();
+    const g0 = recGain; syncRange(); recGain = g0;  // the slider sets the next run; the demo's keeps its gain
+    const p = sh.pend, d = p.drag;
+    if (p.shake) { engaged = true; startQuake(false); }
+    if (d && d.on) {
+      engaged = true;
+      dragging = true; pid = d.pid; grabX = d.x0;
+      handBase = TB.xg; handF = TB.xg;
+      handT = handBase + HAND_LIM * Math.tanh((d.x - d.x0) / pxPerUnit / TV * 0.9 / HAND_LIM);
+      if (!playing) resetDamage();
+      canvas.style.cursor = 'grabbing';
+    } else if (d && Math.abs(d.x - d.x0) > 10) shove(Math.sign(d.x - d.x0));
+    p.shake = false; p.drag = null;
+    strip.style.opacity = '1'; vig.style.opacity = '1';
+    ro.style.visibility = '';
+    roText = ''; btnState = '';
+    lastT = 0;
+    renderNow();                         // the first live frame, drawn before the fade starts
+    window.FXVideo.reveal(el, canvas);
+    adaptReset();
+    kick();
+  }
+  // Back to the video until the next touch (the context was given back far away, or lost).
+  function toVideo() {
+    revealed = false;
+    Object.assign(sh, { revealed: false, wantLive: false, warm: false, gesture: null });
+    sh.pend.shake = false; sh.pend.drag = null;
+    strip.style.opacity = '0'; vig.style.opacity = '0';
+    ro.style.visibility = 'hidden';
+    btnState = 'shake'; btn.textContent = 'Shake'; btn.className = 'fx-btn';
+    btn.setAttribute('aria-label', 'Run a synthetic ground motion');
+    window.FXVideo.unreveal(el);
   }
 
   // Phones cap live WebGL contexts and drop the oldest, so the context is given back while the card
-  // is more than ~2 viewports away and made again within ~1. The simulation state lives here and is
-  // kept (it simply pauses); a 2D snapshot of the last frame fills the canvas's slot meanwhile.
+  // is more than ~2 viewports away and made again within ~1 (a video card: at its next touch). The
+  // simulation state lives here and is kept (it simply pauses); a 2D snapshot of the last frame fills
+  // the canvas's slot meanwhile, or, on a video card, the video does.
   function release() {
     if (dead) return;
     if (building) { gen++; return; }     // a restore in flight stops and gives its context back
@@ -2263,6 +2578,13 @@ async function build(el, THREE, assetsPromise, S) {
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     lastT = 0;
     const cvs = canvas, r = renderer;
+    if (dragging) { dragging = false; pid = -1; }
+    if (VID) {
+      cvs.remove();
+      giveBack(r);
+      toVideo();
+      return;
+    }
     if (!poster) {
       poster = document.createElement('canvas');
       poster.className = 'fx3d-stage';
@@ -2275,7 +2597,6 @@ async function build(el, THREE, assetsPromise, S) {
       poster.getContext('2d').drawImage(cvs, 0, 0);
     }
     cvs.replaceWith(poster); canvas = poster;
-    if (dragging) { dragging = false; pid = -1; }
     giveBack(r);
   }
   // Everything uploaded to this renderer's context, then the context itself.
@@ -2292,8 +2613,8 @@ async function build(el, THREE, assetsPromise, S) {
   }
   // Made again in chunks, in a scheduler slot, on a canvas off the page: shaders compile, an off-page
   // warm-up frame runs (shadow pass and every post pass), and only then does the new canvas replace
-  // the poster, with the first frame drawn in the same task. A release() meanwhile (gen bumped) stops
-  // it and gives the context back.
+  // the poster (or go in, still hidden, over the video), with the first frame drawn in the same task.
+  // A release() meanwhile (gen bumped) stops it and gives the context back.
   async function restore() {
     if (renderer || dead || building) return;
     building = true;
@@ -2313,11 +2634,12 @@ async function build(el, THREE, assetsPromise, S) {
       warmUp();                          // off-page: shadow pass and every post pass
       await Y();
       if (!ok()) return;
-      canvas.replaceWith(r.domElement); canvas = r.domElement;
+      if (VID) placeCanvas(r.domElement); else canvas.replaceWith(r.domElement);
+      canvas = r.domElement;
       building = false;
       renderNow();                       // the first frame, in the same task as the swap (no blank frame)
       if (poster) poster.width = poster.height = 0;
-      kick();
+      if (VID && sh.wantLive) reveal(); else kick();
     } finally {
       if (r && !ok() && !dead) giveBack(r);   // released meanwhile: nothing stays live off screen
       building = false;
@@ -2395,7 +2717,10 @@ async function build(el, THREE, assetsPromise, S) {
       building = false;
       d2();
       if (g !== gen) release();          // a release arrived meanwhile: do it now
-      else if (renderer && !dead) renderNow();
+      else if (renderer && !dead) {
+        if (VID && sh.wantLive && !revealed) reveal();   // a touch came while this ran
+        else renderNow();
+      }
     }
   }
 
@@ -2403,8 +2728,9 @@ async function build(el, THREE, assetsPromise, S) {
   if (ASSETS) applyAssets(ASSETS);       // usually ready: boot() waited for them
   else assetsPromise.then((a) => { if (a) { lateAssets = a; takeLateAssets(); } }, () => {});
 
-  if (rm) {
+  if (rm && !VID && !CAP) {
     // A still frame: the instant of peak drift in a record, with its trace (and dust) behind it.
+    // (A video card's still is the video's first frame, which reveal() replays to.)
     const cb = startQuake(false);
     const steps = Math.round(cb.tpk * 60);
     for (let i = 0; i < steps; i++) advance(1 / 60);
@@ -2420,10 +2746,15 @@ async function build(el, THREE, assetsPromise, S) {
   }
   // The overlays go in hidden, so the layout can be measured; the canvas stays off the page while the
   // GPU is prepared and an off-page warm-up frame runs, then goes in with the first frame drawn in
-  // the same task.
-  const overlays = [vig, strip, hint, ui];
+  // the same task. Over a video card the controls are already up, the seismogram goes in transparent
+  // and the canvas goes in hidden (fx-live) until reveal().
+  // The CSS scrim only goes in without the post chain (direct); otherwise the shader draws it.
+  const overlays = VID ? [] : [vig, strip, hint, ui];
   overlays.forEach((n) => { n.style.visibility = 'hidden'; });
-  el.append(vig, strip, hint, ui, desc);
+  if (VID) {
+    if (direct) { vig.style.opacity = '0'; vig.style.transition = 'opacity .45s var(--ease)'; el.append(vig); }
+    el.append(strip);
+  } else el.append(...(direct ? [vig] : []), strip, hint, ui, desc);
   el.dataset.fxMounted = '3d';
   el.dataset.fx3d = 'on';
   if (!(await prepareGPU())) { if (!dead) throw CANCELLED; return; }
@@ -2433,7 +2764,7 @@ async function build(el, THREE, assetsPromise, S) {
   if (farWatch) farWatch.disconnect();
   delete el._fx3dAbort;
   building = false;
-  el.insertBefore(canvas, el.firstChild);
+  if (VID) placeCanvas(canvas); else el.insertBefore(canvas, el.firstChild);
   overlays.forEach((n) => { n.style.visibility = ''; });
   renderNow();
   takeLateAssets();
@@ -2442,13 +2773,14 @@ async function build(el, THREE, assetsPromise, S) {
   else on(window, 'resize', () => { resize(); kick(); });
   resize();
 
-  if ('IntersectionObserver' in window) {
+  if ('IntersectionObserver' in window && !CAP) {
     io = new IntersectionObserver((es) => {
       onScreen = es[es.length - 1].isIntersecting;
       if (onScreen) kick();
     }, { threshold: 0 });
     io.observe(el);
-    const near = new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) restore(); }, { rootMargin: '100% 0px' });
+    // a video card is made again only when touched (see sh.live.wake), not on the way back
+    const near = new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting && (!VID || sh.wantLive || sh.warm)) restore(); }, { rootMargin: '100% 0px' });
     const far = new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) release(); }, { rootMargin: '200% 0px' });
     near.observe(el); far.observe(el);
     cleanups.push(() => { near.disconnect(); far.disconnect(); });
@@ -2468,10 +2800,10 @@ async function build(el, THREE, assetsPromise, S) {
         gl.finish();
         return (performance.now() - t0) / n;
       },
-      state: () => ({ xg: TB.xg, u: Array.from(F.u), pk: Array.from(F.pk), D: Array.from(F.D), uc: CNT.u, playing, W, H, dpr, busy: busy(), raf: !!raf, onScreen, live: !!renderer, dust: DU.n, debris: DB.n, tier, direct, smaa: !!smaa, resScale, gpuMs, timer: !!tq }),
+      state: () => ({ xg: TB.xg, u: Array.from(F.u), pk: Array.from(F.pk), D: Array.from(F.D), uc: CNT.u, playing, W, H, dpr, busy: busy(), raf: !!raf, onScreen, live: !!renderer, dust: DU.n, debris: DB.n, tier, direct, smaa: !!smaa, resScale, gpuMs, timer: !!tq, revealed, aqLevel: AQ.level, aqN: AQ.dts.length, aqSkip: AQ.skip, dtN }),
       frame(dt = 1 / 60) { advance(dt); timedRender(); },
       fail() { fallback(el); },
-      release, restore,
+      stepDown, syncToVideo, release, restore,
       get renderer() { return renderer; }, scene, key, camera,
     };
   }
@@ -2479,7 +2811,35 @@ async function build(el, THREE, assetsPromise, S) {
     document.fonts.ready.then(() => {
       if (dead || !W) return;
       layoutStrip();
-      if (!raf) renderNow();
+      if (!raf && (!VID || revealed)) renderNow();
     });
+  }
+
+  if (VID) {
+    // Touches from here on go straight to the scene: a released context is made again, and a 'go'
+    // reveals it once a frame is ready.
+    sh.live = {
+      wake(kind) {
+        if (dead) return;
+        if (!renderer) restore();
+        else if (kind === 'go') reveal();
+      },
+    };
+    if (sh.wantLive) reveal();
+  }
+  if (CAP) {
+    // The video: one period of the demo, plus the second encode.mjs dissolves into its start.
+    demo = true; autoplay = false; onScreen = true;
+    window.__capInfo = { frames: DEMO.period + DEMO.xf, period: DEMO.period, crossfade: DEMO.xf / 60 };
+    window.__capBegin = () => {
+      resetSim(); demo = true;
+      for (let i = 0; i < DEMO.t0; i++) advance(1 / 60);
+      kick();
+    };
+    const a = ASSETS;
+    const missing = !a ? ['all'] : Object.keys(TEX_FILES).filter((k) => !a.img[k]).concat(a.hdr && envRT ? [] : ['hdri']);
+    if (missing.length) console.error(TAG + ' capture: missing assets ' + missing.join(', ') + '; not marking the stage live');
+    else { renderNow(); el.dataset.capLive = '1'; }
+    kick();
   }
 }

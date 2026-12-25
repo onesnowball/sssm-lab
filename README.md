@@ -40,7 +40,22 @@ Each research card hosts one self-contained canvas figure in `assets/fx/`:
 | `shake3d.js` | A containment structure and a 3-storey frame under a synthetic earthquake, in three.js (a 3-DOF shear building integrated with Newmark's method). `shake.js` is its 2D fallback. The lab does not run shake-table tests, so this is drawn as a simulation. |
 | `wave3d.js` | Ultrasonic crack detection in three.js: a GPU wave-equation solver on a cut concrete slab with aggregate scattering, a draggable crack and a live receiver trace. `wave.js` is its 2D fallback. |
 
-A figure mounts on any `<div class="fx" data-fx="name">`. Each 3D figure creates its WebGL context only when its card is within about one screen of view and releases it beyond two (showing a snapshot meanwhile), so phones never run too many at once. `fx-lab.html` shows all six on one page for testing (`fx-lab.html?only=moon` shows one). Numbers inside the figures are illustrative, not measured data.
+### Pre-rendered videos (what visitors see first)
+
+Every card (and the hero) opens on a video rendered offline from its own three.js scene, so the page shows the photoreal render straight away and plays smoothly on any laptop or phone (video is decoded by the graphics chip). The poster image is the video's first frame. The live three.js scene is only built when someone rests the mouse on a card (warm-up) and starts when they click, tap, drag or move a slider; it fades in over the video, starting at the moment the video was showing where the figure allows. The 2D fallback files (`print.js`, `moon.js`, ...) are no longer loaded.
+
+- Player and wake-up logic: `assets/fx/fx-video.js`. Markup: each `.fx` card has a `<picture class="fx-poster">` and a `<video class="fx-video">`, with sources per aspect (16:10 on laptops up to 960 px tall, 4:3 elsewhere, a smaller 4:3 file on phones).
+- Videos and posters: `assets/video/`.
+- To re-render a figure after changing its scene (needs the preview server on port 4173, Google Chrome and ffmpeg):
+
+  ```
+  node tools/capture/capture.mjs --url "http://127.0.0.1:4173/tools/capture/stage.html?fx=print&mod=assets/fx/print3d-pr.js" --w 640 --h 400 --dsf 2 --frames auto --before "__capBegin()" --out /tmp/frames/print-16x10
+  node tools/capture/encode.mjs --frames /tmp/frames/print-16x10 --out assets/video/print-16x10 --size 1280x800 --crossfade 1
+  ```
+  (and `--w 640 --h 480` → `--size 1280x960 --small 800x600` for the 4:3 files). Each module's capture mode (`window.__FX_CAPTURE`) says how long its loop is and whether it needs `--crossfade`. Then bump the `?v=` on that figure's files in `index.html`.
+- `tools/capture/wake-test.mjs --fx print` checks a card on the real page: the video plays, a click brings in the live scene, and how long it took.
+
+A figure mounts on any `<div class="fx" data-fx="name">`. Each live 3D figure creates its WebGL context only when woken and releases it when its card is more than about two screens away (the video shows again), so phones never run too many at once. `fx-lab.html` shows all six on one page for testing (`fx-lab.html?only=moon` shows one). Numbers inside the figures are illustrative, not measured data.
 
 ## After editing CSS or JS
 

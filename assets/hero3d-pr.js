@@ -19,15 +19,34 @@
    figures and run in short chunks (assets/fx/fx-sched.js): textures decode off the main thread and
    upload one at a time, and every shader (scene, shadow pass, post passes) compiles without blocking. */
 
+/* THE SITE NO LONGER LOADS THIS MODULE. The hero is a pre-rendered loop of this scene
+   (assets/video/hero-*.mp4, its poster the video's first frame; see assets/hero3d.css), so the page
+   opens on the render itself and plays it on any laptop. This file is what renders that video:
+   tools/capture/stage-hero.html loads it with window.__FX_CAPTURE set (capture mode, below), and
+   tools/capture/capture.mjs + encode.mjs turn its frames into the loop. Without __FX_CAPTURE it still
+   runs live over a page with svg.scene, exactly as before.
+
+   Capture mode: built at once at the top quality tier and the capture's pixel ratio, half-float
+   scene target, every shadow map every frame, no film grain, no pointer or scroll, a still camera, and
+   a fixed 1/fps step. The loop is one ring of the dome (period CAP.period, default 12 s): the head
+   lays layer K at a calm pace while the dome sinks by exactly one bead height, so the end of the loop
+   is the start again, one ring further on (the blinking lights are tuned to whole cycles of it too).
+   encode.mjs --crossfade 1 dissolves the one extra second of the take into its start, which hides
+   the little that still differs (the ring radii, the snow and steam). */
+
 import { slot, yieldToMain, loadTextureBitmap } from './fx/fx-sched.js';
 
 const NARROW_Q = '(max-width: 760px), (orientation: portrait) and (max-width: 1100px)';
 const root = document.documentElement;
 const hero = document.querySelector('.hero');
 const poster = hero && hero.querySelector('svg.scene');
+// { dpr, fps, w, h, narrow?, period?, layer?, angle? } from tools/capture/capture.mjs (--opts)
+const CAP = window.__FX_CAPTURE || null;
 
 let releaseSetupSlot = null;   // fx-sched turn held while the first frame is built
-if (hero && poster && root.classList.contains('webgl')) {
+if (CAP && hero && root.classList.contains('webgl')) {
+  boot().catch((err) => { console.error('[hero3d] capture setup failed:', err); window.__capState = 'failed: ' + err; });
+} else if (hero && poster && root.classList.contains('webgl')) {
   const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 2500 }) : setTimeout(fn, 200));
   const go = () => idle(() => boot().catch((err) => {
     if (releaseSetupSlot) { releaseSetupSlot(); releaseSetupSlot = null; }
@@ -94,7 +113,9 @@ async function boot() {
   const finePointer = matchMedia('(pointer: fine)').matches;
   const R = rng(20261224);
   const phone = narrow.matches || !finePointer;
-  const LADDER = phone ? PHONE_LADDER : DESKTOP_LADDER;
+  // the video: one rung above the desktop top (more AO and volumetric samples, bigger shadow maps)
+  const CAP_LADDER = CAP && [{ msaa: 4, dpr: CAP.dpr || 2, ao: 0.5, aoDirs: 3, aoSteps: 8, vol: 0.33, volSteps: 28, shadow: 4096, spot: 2048, ...(CAP.tier || {}) }];
+  const LADDER = CAP ? CAP_LADDER : phone ? PHONE_LADDER : DESKTOP_LADDER;
   let level = 0;
   const Q = () => LADDER[level];
   const msaa = () => Q().msaa;   // 0: SMAA instead
@@ -102,7 +123,7 @@ async function boot() {
   const stage = document.createElement('div');
   stage.className = 'hero3d';
   stage.setAttribute('aria-hidden', 'true');
-  poster.after(stage);
+  if (poster) poster.after(stage); else hero.prepend(stage);   // (the capture stage has no poster)
   const chunk = () => yieldToMain();   // between setup chunks: each stays well under 40 ms
 
   /* ── Assets: CC0 scans (shared in assets/pr), the Moon map the site already has, a night HDRI ── */
@@ -747,7 +768,9 @@ async function boot() {
     float grow = ahead <= 0.0 ? 1.0 : (ahead < uTaper ? 0.3 : 0.0);
     vec3 transformed = (ahead <= 0.0 ? position : uHead) + aOff * grow;
     vAge = uHeat - min(aT, uClock); vL = aL; vProf = aOff.y * ${(1 / B_HALF).toFixed(4)};
-    vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`;
+    // the dome's own space (it sits at the origin): the video sinks it as it prints, and its
+    // mottling and ledge snow must ride with it, not crawl over it
+    vWPos = transformed;`;
   const DOME_DISSOLVE = /* glsl */ `
     float dField = (1.0 - vWPos.y / uTop) * 0.78 + vnoise(vWPos * 5.0) * 0.45 + vnoise(vWPos * 17.0) * 0.12;
     float dCut = mix(-0.05, 1.4, uDissolve);
@@ -1271,11 +1294,16 @@ async function boot() {
   /* ── Post: AO, volumetric light, glare, bloom, grade, SMAA, film ─────────────────────────── */
   const IGN_GLSL = 'float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }';
   // linear view depth at AO resolution (one fetch per AO tap instead of a matrix unproject)
+  // The AO and volumetric passes run below full resolution, so their pixel centres can fall exactly
+  // between depth texels, where the nearest fetch flips row by row with float rounding (fine stripes
+  // that change with the render size). They read the full-resolution depth at a texel centre instead.
+  const DEPTH_SNAP = 'vec2 depthUv(vec2 uv){ return (floor(uv * uFull - 0.5) + 0.5) / uFull; }';
   const linZShader = () => new THREE.ShaderMaterial({
-    uniforms: { tDepth: { value: null }, uNear: { value: camera.near }, uFar: { value: camera.far } },
+    uniforms: { tDepth: { value: null }, uNear: { value: camera.near }, uFar: { value: camera.far }, uFull: { value: new Vector2(1, 1) } },
     vertexShader: FS_VERT,
-    fragmentShader: /* glsl */ `uniform sampler2D tDepth; uniform float uNear, uFar; varying vec2 vUv;
-      void main(){ float d = texture2D(tDepth, vUv).x; gl_FragColor = vec4(d >= 0.99999 ? 1e4 : (uNear * uFar) / (uFar - (uFar - uNear) * d), 0.0, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */ `uniform sampler2D tDepth; uniform float uNear, uFar; uniform vec2 uFull; varying vec2 vUv;
+      ${DEPTH_SNAP}
+      void main(){ float d = texture2D(tDepth, depthUv(vUv)).x; gl_FragColor = vec4(d >= 0.99999 ? 1e4 : (uNear * uFar) / (uFar - (uFar - uNear) * d), 0.0, 0.0, 1.0); }`,
   });
   const aoShader = () => new THREE.ShaderMaterial({
     defines: { DIRS: Q().aoDirs, STEPS: Q().aoSteps },
@@ -1361,15 +1389,16 @@ async function boot() {
       uSC0: { value: new Color() }, uSC1: { value: new Color() }, uSpotCos: { value: new Vector2(Math.cos(SPOT_ANGLE * 0.86), Math.cos(SPOT_ANGLE * 0.7)) },   // the visible beam has a crisper edge than the light's penumbra
       uSM0: { value: new THREE.Matrix4() }, uSM1: { value: new THREE.Matrix4() },
       tS0: { value: null }, tS1: { value: null },
-      uWind: { value: new Vector3() }, uDens: { value: 0.1 }, uBound: { value: new THREE.Vector4(0, 3.3, 1.5, 4.9) },
+      uWind: { value: new Vector3() }, uDens: { value: 0.1 }, uBound: { value: new THREE.Vector4(0, 3.3, 1.5, 4.9) }, uFull: { value: new Vector2(1, 1) },
     },
     vertexShader: FS_VERT,
     fragmentShader: /* glsl */ `
       precision highp sampler2DShadow;
       uniform sampler2D tDepth; uniform mat4 uPInv, uCamW, uSM0, uSM1; uniform vec3 uCamP;
       uniform vec3 uSP0, uSP1, uSD0, uSD1, uSC0, uSC1, uWind; uniform vec2 uSpotCos;
-      uniform sampler2DShadow tS0, tS1; uniform float uDens; uniform vec4 uBound; varying vec2 vUv;
+      uniform sampler2DShadow tS0, tS1; uniform float uDens; uniform vec4 uBound; uniform vec2 uFull; varying vec2 vUv;
       ${IGN_GLSL}
+      ${DEPTH_SNAP}
       #define PI 3.14159265
       float hg(float c, float g){ float g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(1.0 + g2 - 2.0 * g * c, 1.5)); }
       // cheap smooth density field (no hashing): drifting snow-laden air
@@ -1392,8 +1421,9 @@ async function boot() {
         return cone * att * ph * shadowAt(t, m, p);
       }
       void main(){
-        float d = texture2D(tDepth, vUv).x;
-        vec4 vp = uPInv * vec4(vec3(vUv, d) * 2.0 - 1.0, 1.0); vp.xyz /= vp.w;
+        vec2 uv = depthUv(vUv);
+        float d = texture2D(tDepth, uv).x;
+        vec4 vp = uPInv * vec4(vec3(uv, d) * 2.0 - 1.0, 1.0); vp.xyz /= vp.w;
         vec3 wp = (uCamW * vec4(vp.xyz, 1.0)).xyz;
         vec3 rd = wp - uCamP; float tMax = length(rd); rd /= tMax;
         if (d >= 0.99999) tMax = 1e4;
@@ -1547,6 +1577,7 @@ async function boot() {
       const vw = Math.max(1, Math.round(w * q.vol)), vh = Math.max(1, Math.round(h * q.vol));
       this.volA.setSize(vw, vh); this.volB.setSize(vw, vh);
       this.ao.uniforms.uTexel.value.set(1 / aw, 1 / ah);
+      this.lz.uniforms.uFull.value.set(w, h); this.vol.uniforms.uFull.value.set(w, h);
       this.comp.uniforms.uAOTexel.value.set(1 / aw, 1 / ah);
       this.aoSize = [aw, ah]; this.volSize = [vw, vh];
     }
@@ -1555,6 +1586,7 @@ async function boot() {
     pickFormat() {
       const g = renderer.getContext(), n = this.rt.samples;
       let ok = false;
+      if (CAP) { this.rt.texture.type = THREE.HalfFloatType; this.rt.texture.format = THREE.RGBAFormat; return; }   // no grain in the video to hide steps
       try {
         ok = renderer.extensions.has('EXT_color_buffer_float') &&
           (!n || Array.from(g.getInternalformatParameter(g.RENDERBUFFER, g.R11F_G11F_B10F, g.SAMPLES) || []).some((x) => x >= n));
@@ -1695,9 +1727,9 @@ async function boot() {
     // Shadow maps take turns, one per frame: the moon (which carries the moving gantry) every other
     // frame, each floodlight every fourth (they only see the slowly growing dome and the towers).
     const f = frameNo++ & 3;
-    if (!dt || !(f & 1)) moonLight.shadow.needsUpdate = true;
-    if (!dt || f === 1) spots[0].shadow.needsUpdate = true;
-    if (!dt || f === 3) spots[1].shadow.needsUpdate = true;
+    if (CAP || !dt || !(f & 1)) moonLight.shadow.needsUpdate = true;   // (the video draws them all, every frame)
+    if (CAP || !dt || f === 1) spots[0].shadow.needsUpdate = true;
+    if (CAP || !dt || f === 3) spots[1].shadow.needsUpdate = true;
     renderer.info.reset();   // per-frame totals for __hero3d (shadows, scene and every pass)
     composer.render(dt);
   };
@@ -1764,6 +1796,40 @@ async function boot() {
     }
   };
 
+  /* ── The video's loop (capture mode) ─────────────────────── */
+  // One ring of layer K per period P, the head at the same place on the next ring when it ends.
+  // The dome sinks by one bead height meanwhile, so that ring is where this one was: the loop's end
+  // is its start (bar ring radii a few cm apart and the drifting snow and steam, which encode.mjs's
+  // crossfade covers). The pace is calmer than the live scene's: one ring in P instead of ~2 s.
+  // angle: where the head is round the dome at t = 1 s, the video's first frame (1.45 faces the camera;
+  // larger is further left as seen, the way the head travels).
+  const CAPL = CAP ? (() => {
+    const P = +CAP.period || 12, K = Math.min(layers.length - 3, Math.max(1, Math.round(CAP.layer ?? 16)));
+    const L = layers[K], N = layers[K + 1], TAU = Math.PI * 2;
+    const turn = (N.a0 - L.a0 - TAU) / TAU;          // each layer starts a little further round
+    const want = CAP.angle ?? 1.9;
+    const guessRate = (L.dur + GAP) / P;
+    let u0 = ((((want - L.a0) / TAU) % 1) + 1) % 1 - guessRate / L.dur;
+    if (u0 < 0.02) u0 += 1;
+    if (u0 > 0.85) u0 -= 1;                          // keep the hop between layers well inside the loop
+    u0 = Math.min(0.85, Math.max(0.02, u0));
+    const c0 = L.t0 + u0 * L.dur, c1 = N.t0 + (u0 - turn) * N.dur;
+    return { P, K, c0, rate: (c1 - c0) / P };
+  })() : null;
+  let sink = 0;   // how far the dome has sunk (capture mode only)
+  const capTimeline = (t) => {
+    tl.phase = 'print'; tl.t = t; tl.extrude = 1;
+    tl.clock = tl.heat = CAPL.c0 + CAPL.rate * t;
+    sink = BEAD_H * (t / CAPL.P);
+    headAt(tl.clock, head); head.y -= sink;
+    cur.mesh.position.y = -sink; cur.mesh.visible = true; old.mesh.visible = false;
+    cur.u.uClock.value = tl.clock; cur.u.uHeat.value = tl.heat;
+    pathPoint(tl.clock, cur.u.uHead.value);   // (the dome's own space)
+  };
+  // blinking lights: whole cycles per loop in the video (each within a few % of its live rate)
+  const cyc = (T) => (CAPL ? CAPL.P / Math.max(1, Math.round(CAPL.P / T)) : T);
+  const T_LED = cyc(1.25), T_BLINK = cyc(2.4), W_BEACON = (2 * Math.PI) / cyc((2 * Math.PI) / 3.6), W_FAIRY = (2 * Math.PI) / cyc((2 * Math.PI) / 1.3);
+
   /* ── Camera, pointer, scroll ─────────────────────────────── */
   const ptr = { x: 0, y: 0, tx: 0, ty: 0, mx: 9, my: 9, on: 0, onT: 0 };
   if (finePointer) {
@@ -1779,6 +1845,11 @@ async function boot() {
   }
   addEventListener('scroll', () => { ptr.onT = 0; }, { passive: true });
   const placeCamera = (t) => {
+    if (CAP) {   // the video holds the camera still: a calm background, and the loop meets itself exactly
+      camera.position.set(TARGET.x + DIST * Math.cos(EL) * Math.sin(AZ), TARGET.y + DIST * Math.sin(EL), TARGET.z + DIST * Math.cos(EL) * Math.cos(AZ));
+      camera.lookAt(TARGET);
+      return;
+    }
     ptr.x += (ptr.tx - ptr.x) * 0.04; ptr.y += (ptr.ty - ptr.y) * 0.04;
     const sc = clamp01(scrollY / Math.max(1, hero.offsetHeight));   // a slow crane-up as the page scrolls
     const az = AZ + Math.sin(t * 0.083) * 0.024 + Math.sin(t * 0.031 + 2) * 0.014 + ptr.x * 0.075;
@@ -1792,8 +1863,8 @@ async function boot() {
   const resize = () => {
     const w = stage.clientWidth, h = stage.clientHeight;
     if (!w || !h || !renderer) return;
-    const nar = narrow.matches, A = w / h;
-    const pr = Math.min(devicePixelRatio || 1, nar || w < 760 ? Math.min(1.25, Q().dpr) : Q().dpr) * quality;   // (narrow desktop windows too)
+    const nar = CAP ? !!CAP.narrow : narrow.matches, A = w / h;   // (the capture stage says which framing it wants)
+    const pr = CAP ? Q().dpr : Math.min(devicePixelRatio || 1, nar || w < 760 ? Math.min(1.25, Q().dpr) : Q().dpr) * quality;   // (narrow desktop windows too)
     renderer.setPixelRatio(pr);
     renderer.setSize(w, h, false);
     composer.setPixelRatio(pr);
@@ -1817,7 +1888,7 @@ async function boot() {
     for (const f of [finalLDR, finalHDR]) {
       f.uniforms.uRes.value.set(bw, bh);
       f.uniforms.uNarrow.value = nar ? 1 : 0;
-      f.uniforms.uGrain.value = nar ? 0.03 : 0.035;
+      f.uniforms.uGrain.value = CAP ? 0 : nar ? 0.03 : 0.035;   // no grain in the video: it would only cost bitrate
     }
     glowScale = bh / 1000;
   };
@@ -1828,8 +1899,9 @@ async function boot() {
   let wind = 0, fall = 0, emitAcc = 0, disAcc = 0;
   const snowOn = () => !root.classList.contains('snow-off');
   snowU.uAmt.value = snowOn() ? 1 : 0;
+  let ER = R;   // the steam's dice (capture mode deals a fresh, seeded set for the take)
   const update = (dt, t) => {
-    stepTimeline(dt);
+    if (CAPL) capTimeline(t); else stepTimeline(dt);
 
     frame.position.y = head.y + HANG;
     beam.position.z = head.z - NZ;
@@ -1846,17 +1918,17 @@ async function boot() {
       const c = tl.clock - tr.age;
       if ((tl.phase !== 'print' && tl.phase !== 'hold') || c < 0) { tr.g.k = 0; continue; }
       pathPoint(c, tr.g.p);
-      tr.g.p.y += B_HALF * 0.4;
+      tr.g.p.y += B_HALF * 0.4 - sink;
       tmp.subVectors(camera.position, tr.g.p).normalize();
       tr.g.p.addScaledVector(tmp, 0.22);
       tr.g.k = Math.max(0, 1 - (tl.heat - c) / 4) ** 2 * 0.5;
     }
     ledGlow.p.set(head.x + 0.22, frame.position.y + GIRDER_Y + 0.2, head.z + 0.2);
     ledGlow.c.setRGB(ex > 0.5 ? 0.3 : 1, ex > 0.5 ? 1 : 0.25, ex > 0.5 ? 0.45 : 0.15);
-    ledGlow.k = (t * 0.8) % 1 < 0.6 ? 1 : 0.15;
-    beaconGlow.k = 0.25 + Math.max(0, Math.sin(t * 3.6)) ** 6 * 1.1;
-    for (const b of blinkers) b.g.k = ((t + b.ph) / 2.4) % 1 < 0.6 ? 1 : 0.12;
-    for (const f of fairy) f.g.k = 0.7 + 0.3 * Math.sin(t * 1.3 + f.ph);
+    ledGlow.k = (t / T_LED) % 1 < 0.6 ? 1 : 0.15;
+    beaconGlow.k = 0.25 + Math.max(0, Math.sin(t * W_BEACON)) ** 6 * 1.1;
+    for (const b of blinkers) b.g.k = ((t + b.ph) / T_BLINK) % 1 < 0.6 ? 1 : 0.12;
+    for (const f of fairy) f.g.k = 0.7 + 0.3 * Math.sin(t * W_FAIRY + f.ph);
     flushGlows(glowScale);
 
     // steam from the fresh bead; snow-dust when the dome dissolves
@@ -1864,11 +1936,11 @@ async function boot() {
       emitAcc += dt * 16 * (tl.phase === 'print' ? 1 : Math.max(0, 1 - tl.t / HOLD));
       while (emitAcc > 1) {
         emitAcc -= 1;
-        const a = 0.15 + R() ** 1.5 * 2.6, c = tl.clock - a;
+        const a = 0.15 + ER() ** 1.5 * 2.6, c = tl.clock - a;
         if (c < 0) continue;
-        pathPoint(c, tmp); tmp.y += B_HALF;
-        tmp2.set((R() - 0.5) * 0.08 + wind * 0.08, 0.28 + R() * 0.25, (R() - 0.5) * 0.08);
-        emit(0, tmp, tmp2, 2.6 + R() * 1.8, 0.14 + R() * 0.08, 0.8 + R() * 0.5, 0.42 * Math.max(0.15, 1 - a / 3));
+        pathPoint(c, tmp); tmp.y += B_HALF - sink;
+        tmp2.set((ER() - 0.5) * 0.08 + wind * 0.08, 0.28 + ER() * 0.25, (ER() - 0.5) * 0.08);
+        emit(0, tmp, tmp2, 2.6 + ER() * 1.8, 0.14 + ER() * 0.08, 0.8 + ER() * 0.5, 0.42 * Math.max(0.15, 1 - a / 3));
       }
     }
     if (old.mesh.visible && old.u.uDissolve.value > 0.001 && old.p < 0.97) {
@@ -1936,10 +2008,17 @@ async function boot() {
 
   /* ── Run loop, visibility, resize, fallbacks ─────────────── */
   // live: a renderer exists and its canvas is in the stage (false while released, or while a new one compiles)
-  let raf = 0, last = 0, inView = true, lost = false, started = false, simT = 0, adaptAt = 0, live = true;
+  let raf = 0, last = 0, inView = true, lost = false, started = false, simT = 0, adaptAt = 0, live = true, capN = 0;
   const frames = [];
   const tick = (now) => {
     raf = requestAnimationFrame(tick);
+    if (CAP) {   // exactly one 1/fps step per frame of the take, nothing adaptive
+      const dt = 1 / (CAP.fps || 60);
+      simT = ++capN * dt;
+      update(dt, simT);
+      renderFrame(dt);
+      return;
+    }
     const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
     last = now;
     simT += dt;
@@ -2082,6 +2161,24 @@ async function boot() {
   hero.classList.add('is-3d');
   sync();
   releaseSetupSlot(); releaseSetupSlot = null;
+
+  if (CAP) {
+    // The take: one loop plus the second encode.mjs dissolves into its start. __capBegin (capture.mjs
+    // --before) rewinds to the loop's start, with the steam and snow already running for a while.
+    const fps = CAP.fps || 60, dt = 1 / fps;
+    window.__capInfo = { frames: Math.round((CAPL.P + 1) * fps), period: Math.round(CAPL.P * fps), crossfade: 1, layer: CAPL.K };
+    window.__capBegin = () => {
+      ER = rng(1224);
+      for (const q of parts) q.live = false;
+      pNext = 0; wind = 0; fall = 0; emitAcc = 0; disAcc = 0;
+      const warm = Math.round(6 * fps);
+      for (let i = -warm + 1; i <= 0; i++) update(dt, i * dt);
+      simT = 0; capN = 0;
+    };
+    const missing = [cAlb, cNrm, cOrm, sNrm, sRgh, stAlb, stOrm, pAlb, pRgh, pMtl, moonMap, envHdr].map((t, i) => (t ? -1 : i)).filter((i) => i >= 0);
+    if (missing.length) { window.__capState = 'assets missing: ' + missing.join(','); console.error('[hero3d] capture: assets did not load', missing); }
+    else window.__capReady = true;
+  }
 
   /* ── Give the context back far off screen ──────────────────── */
   // Phones cap live WebGL contexts and drop the oldest (the research figures need theirs), so the

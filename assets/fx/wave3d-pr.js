@@ -18,10 +18,14 @@
      pass, applied to indirect light only and cached while the camera rests; HDR bloom on the
      wavefield; AgX tone mapping with a light punchy look; SMAA (MSAA on small cards); grain and
      a gentle vignette. The wavefield is emissive on the cut face and spills onto the floor.
-   Uses the CPU solver when float render targets are missing (then a lighter direct render), and
-   hands the card to the 2D figure (window.FX2D.wave) when three.js or WebGL fail.
+   Uses the CPU solver when float render targets are missing (then a lighter direct render).
+   Pre-rendered video (assets/fx/fx-video.js, tools/capture/): the card normally shows a looping
+   video of this very scene (an attract script of four automatic pulses on different cracks) with
+   the live controls over it, and only builds the renderer when a visitor touches the card; the
+   live scene then replays the script to the frame the video shows and fades in over it. If
+   three.js or WebGL fail, the video stays (pages without one get window.FX2D.wave, if loaded).
    GPU budget: the renderer exists only while the card is within about a viewport of the screen;
-   further than two viewports it is disposed and a still of the last frame stays.
+   further than two viewports it is disposed (with a video, the card goes back to the video).
    Setup never blocks scrolling: it waits for a turn from the shared scheduler (fx-sched.js) and
    runs in short chunks with yields between them: images decode off the main thread, the cut face
    is drawn in slices (once, then cached), shaders compile asynchronously one pass at a time, and
@@ -73,15 +77,42 @@ const ASSET_URL = {
   steelM: new URL('../pr/steel-brushed-orm-512.webp', import.meta.url).href,
 };
 
+// Offline render for the pre-rendered video (tools/capture/): top quality tier at the capture's pixel
+// ratio, no film grain (it would only cost bitrate), synchronous receiver read-back so every frame is
+// deterministic; the scope and the TX/RX/crack labels are baked into the video.
+const CAP = window.__FX_CAPTURE || null;
+// The video's attract loop: four automatic pulses, AUTO_PERIOD apart, with the crack set a little
+// differently for each (all settings a visitor can reach with the slider or by dragging). Between
+// pulses, once the wave has died away, the crack eases to the next setting; after the fourth it
+// returns to the first, so the loop is seamless. Frame n of the video shows the state after
+// VIDEO_T0 + n + 1 steps of 1/60 s from the first pulse.
+const CYC = Math.round(AUTO_PERIOD * 60);  // 204 frames per pulse cycle
+const SCRIPT = [{ pos: 0.5, dep: D0 }, { pos: 0.5, dep: 72 }, { pos: 0.26, dep: 72 }, { pos: 0.26, dep: 16 }];
+const PERIOD = CYC * SCRIPT.length;        // 816 frames, 13.6 s
+const MOVE_AT = 150;                       // frame of each cycle at which the crack moves on (2.5 s)
+const VIDEO_T0 = 30;                       // the poster: the wavefront has just passed the crack
+
 let threeP = null, assetP = null;
 let uid = 0;
 
 if (NODES.length && ROOT.classList.contains('webgl')) NODES.forEach(claim);
 
-// Claim the card now (so nothing else mounts on it) and load three.js once it comes near.
+// Claim the card now (so nothing else mounts on it) and load three.js once it comes near. With a
+// pre-rendered video (assets/fx/fx-video.js) the card listens for a touch from the start: a touch
+// before the module has mounted still wakes it.
 function claim(el) {
   if (el.dataset.fxMounted || el.dataset.fx3d) return;
   el.dataset.fx3d = 'lazy';
+  if (CAP) { start(el); return; }
+  if (window.FXVideo && window.FXVideo.has(el)) {
+    const w = el._fxWake = { kind: null, fn: null };
+    window.FXVideo.onWake(el, (kind) => {
+      if (el.dataset.fx3d === 'fallback') { window.FXVideo.unreveal(el); return; }   // no spinner: the video stays
+      if (w.fn) { w.fn(kind); return; }
+      if (kind === 'go' || !w.kind) w.kind = kind;
+      start(el);
+    });
+  }
   if (!('IntersectionObserver' in window)) { start(el); return; }
   const io = new IntersectionObserver((es) => {
     if (!es.some((e) => e.isIntersecting)) return;
@@ -124,13 +155,16 @@ function loadAssets(THREE, HDRLoader) {
 }
 
 async function start(el) {
-  if (el.dataset.fxMounted) return;
+  if (el.dataset.fxMounted || el._fxStarted) return;
+  el._fxStarted = true;
   el.dataset.fx3d = 'loading';
+  // with a video the card is complete meanwhile, so a slow connection gets longer before giving up
+  const vid = !CAP && !!(window.FXVideo && window.FXVideo.has(el));
   let THREE;
   try {
     THREE = await Promise.race([
       threeP || (threeP = import('three')),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('three.js load timed out')), 15000)),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('three.js load timed out')), CAP ? 120000 : vid ? 45000 : 15000)),
     ]);
   } catch (err) {
     console.warn('[wave3d-pr] three.js did not load; showing the 2D figure.', err);
@@ -145,8 +179,14 @@ async function start(el) {
   ]);
   let assets = {};
   try {
-    assets = await Promise.race([loadAssets(THREE, HDRLoader), new Promise((res) => setTimeout(() => res({}), 12000))]);
+    // the capture waits for every asset (the video must show the real materials)
+    assets = await (CAP ? loadAssets(THREE, HDRLoader)
+      : Promise.race([loadAssets(THREE, HDRLoader), new Promise((res) => setTimeout(() => res({}), vid ? 30000 : 12000))]));
   } catch (err) { /* procedural look */ }
+  if (CAP) {
+    const missing = Object.keys(ASSET_URL).filter((k) => !assets[k === 'hdr' ? 'hdrBuf' : k]);
+    if (missing.length) console.error('[wave3d-pr] capture: assets missing', missing.join(', '));
+  }
   if (el.dataset.fxMounted) return;          // the 2D figure got there first
   el.dataset.fx3d = 'queued';                 // assets are in; waiting for a setup turn (wave.js leaves 'queued' alone)
   const done = await slot(el);                // building the scene is setup work too: take a turn
@@ -156,9 +196,12 @@ async function start(el) {
   finally { done(); }
 }
 
+// WebGL or three.js failed: the card keeps its pre-rendered video (its controls go, since nothing
+// would answer them). Pages that still load the 2D figure get that instead.
 function fallback(el) {
   if (el._fx3dTeardown) { try { el._fx3dTeardown(); } catch (e) { /* ignore */ } }
   el.dataset.fx3d = 'fallback';
+  if (window.FXVideo && window.FXVideo.has(el)) { window.FXVideo.unreveal(el); return; }
   if (el.dataset.fxMounted) return;
   if (el.dataset.fx === 'wave-pr' && !el.style.getPropertyValue('--fx-accent')) el.style.setProperty('--fx-accent', PR_ACCENT);
   if (window.FX2D && typeof window.FX2D.wave === 'function') window.FX2D.wave(el);
@@ -174,6 +217,10 @@ const crackWander = (q) => {
   const z = q * 26;
   return WANDER * (Math.sin(z * 0.9 + 1.3) * 0.62 + Math.sin(z * 2.3 + 4.1) * 0.33 + Math.sin(z * 5.3 + 0.7) * 0.17 - W0);
 };
+// A yield that lets input and other tasks run but does not wait for a frame (for work the visitor
+// is waiting on; the video and the spinner animate on the compositor meanwhile).
+const macroYield = () => new Promise((r) => { const ch = new MessageChannel(); ch.port1.onmessage = () => r(); ch.port2.postMessage(0); });
+const easeTo = (v, t, k, eps, dt) => { v += (t - v) * (1 - Math.exp(-dt * k)); return Math.abs(t - v) < eps ? t : v; };
 const srgbToLin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
 
 function parseColor(str, fb) {
@@ -901,7 +948,7 @@ void main() {
 /* ── one figure ────────────────────────────────────── */
 async function mount(el, THREE, mods, assets) {
   const id = ++uid;
-  let rm = !!(reduceMQ && reduceMQ.matches);
+  let rm = !CAP && !!(reduceMQ && reduceMQ.matches);
   const cleanups = [];
   const on = (t, ev, fn, opt) => { t.addEventListener(ev, fn, opt); cleanups.push(() => t.removeEventListener(ev, fn, opt)); };
   let dead = false;
@@ -919,7 +966,10 @@ async function mount(el, THREE, mods, assets) {
   P.hot = mix(P.acc, [255, 255, 255], 0.6);
   const C3 = (c) => new THREE.Color().setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace);
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-  const tier = (el.clientWidth || 600) < 480 || coarse ? 'low' : 'high';
+  const tier = CAP ? 'high' : (el.clientWidth || 600) < 480 || coarse ? 'low' : 'high';
+  // With a pre-rendered video the video is the still: no poster canvas, no renderer until a visitor
+  // touches the card, and the scope and labels (baked into the video) show only with the live scene.
+  const VID = !CAP && !!(window.FXVideo && window.FXVideo.has(el));
 
   /* DOM: the WebGL canvas comes and goes with the GPU budget; everything else stays */
   if (!document.getElementById('fx3d-wave-style')) {
@@ -984,8 +1034,11 @@ async function mount(el, THREE, mods, assets) {
   ro.title = 'Crack depth (illustrative scale)';
   ro.textContent = D0 + ' mm';
   ui.append(btn, lab, range, ro);
-  el.insertBefore(poster, el.firstChild);
+  if (!VID && !CAP) el.insertBefore(poster, el.firstChild);
   el.append(stage, scope, crackTag, txTag, rxTag, hint, ui, desc);
+  const liveOnly = [scope, crackTag, txTag, rxTag];
+  const showLiveOnly = (v) => liveOnly.forEach((n) => { n.style.visibility = v ? '' : 'hidden'; });
+  if (VID) showLiveOnly(false);
   el.dataset.fxMounted = '3d';
   el.dataset.fx3d = 'on';
 
@@ -1473,7 +1526,7 @@ async function mount(el, THREE, mods, assets) {
   const mBloomUp = passMat(BLOOM_UP_FS, buU, POST_VS, { blending: THREE.AdditiveBlending, transparent: true });
   const outU = {
     tColor: { value: null }, tBloom: { value: null }, uExposure: { value: EXPO }, uBloom: { value: BLOOM.strength },
-    uVig: { value: 0.16 }, uGrain: { value: 0.016 }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
+    uVig: { value: 0.16 }, uGrain: { value: CAP ? 0 : 0.016 }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
     uLook: { value: new THREE.Vector2(LOOK.pow, LOOK.sat) },
   };
   const mOut = passMat(OUTPUT_FS, outU, POST_VS);
@@ -1506,7 +1559,11 @@ async function mount(el, THREE, mods, assets) {
   let parX = 0, parY = 0, parTX = 0, parTY = 0;
   let snapReady = false, ffTarget = 0, ffStill = 0, ffPending = false;
   let crackTagW = 64, crackTagH = 20;
-  let slowFrames = 0, perfFrames = 0;
+  let perfT = [], perfLevel = 0, aoOn = true, smaaOn = true;
+  // pre-rendered video and waking the live scene
+  let wantLive = !VID, warm = false, revealed = false, revealing = false, revealAt = 0;
+  let scripted = false, sched = 0, capOn = false, syncProbe = !!CAP, deferProbe = false, urgent = false;
+  let userPos = null, userDep = null, pendingPulse = false, attractOn = VID, shownDep = D0;
   // scope
   let traceM = null, traceR = null, liveN = 0, liveR = 0, refDone = false, refPeak = 0;
   let pickM = -1, pickRef = -1, delayTxt = '', scopeDirty = true;
@@ -1732,7 +1789,7 @@ async function mount(el, THREE, mods, assets) {
   function renderPost() {
     const rr = renderer;
     rr.autoClear = true;
-    if (aoStale()) renderAO();
+    if (aoOn && aoStale()) renderAO();
     if (shadowDirty) { rr.shadowMap.needsUpdate = true; shadowDirty = false; }
     rr.setRenderTarget(post.main);
     rr.render(scene, camera);
@@ -1747,7 +1804,7 @@ async function mount(el, THREE, mods, assets) {
     rr.autoClear = true;
     outU.tColor.value = post.main.texture; outU.tBloom.value = b[0].texture;
     outU.uTime.value = (outU.uTime.value + 0.6180339) % 97;
-    if (post.smaa) { pass(mOut, post.ldr); post.smaa.render(rr, null, post.ldr); }
+    if (post.smaa && smaaOn) { pass(mOut, post.ldr); post.smaa.render(rr, null, post.ldr); }
     else pass(mOut, null);
     rr.setRenderTarget(null);
   }
@@ -1788,7 +1845,8 @@ async function mount(el, THREE, mods, assets) {
     setTimeout(() => fallback(el), 0);
   }
   async function buildGPU(alive) {
-    const step = async () => { await yieldToMain(); if (!alive()) throw ABORT; };
+    // once a visitor has asked for the live scene, chunks no longer wait for a frame each
+    const step = async () => { await (urgent ? macroYield() : yieldToMain()); if (!alive()) throw ABORT; };
     // Run a generator's work in slices of a few milliseconds.
     const sliced = async (gen) => {
       let t = performance.now();
@@ -1984,6 +2042,9 @@ async function mount(el, THREE, mods, assets) {
       pass(mSim, rtB); probeAt(0, rtB); gpuClear(); rr.setRenderTarget(null);
       await step();
     }
+    // with a video (and in the capture) the scope opens with the full "no crack" trace, as the
+    // video's does: run one pulse through the uncracked copy now, in slices
+    if (VID || CAP) await runReference(step);
     simOn = false; fade = 0; fading = false; snapReady = false; box.init = false;
     gpuReady = true;
     renderNow();
@@ -1991,14 +2052,24 @@ async function mount(el, THREE, mods, assets) {
     gpuReady = false;
     await gpuIdle(rr);
     await step();
-    // 10. swap the canvas in for the poster and draw the first frame in the same task
+    if (CAP) await capFonts();
+    // 10. swap the canvas in (for the poster; with a video, hidden over it until reveal()) and draw
+    //     the first frame in the same task
     gpuReady = true;
     layout();                                 // picks up any size change made during setup
     renderNow();
-    el.insertBefore(glCanvas, poster.nextSibling);
-    poster.style.opacity = '0';
+    if (VID) {
+      glCanvas.classList.add('fx-live');
+      el.insertBefore(glCanvas, window.FXVideo.video(el).nextSibling);
+    } else if (CAP) el.insertBefore(glCanvas, el.firstChild);
+    else {
+      el.insertBefore(glCanvas, poster.nextSibling);
+      poster.style.opacity = '0';
+    }
     await gpuIdle(rr);                        // the slot is released only once this frame is done too
     if (!alive()) throw ABORT;
+    if (CAP) { capReady(); return; }
+    if (VID) { if (wantLive) reveal(); return; }
     if (rm) startStill();
     else if (onScreen) nextPulseAt = performance.now() + 350;
     kick();
@@ -2032,7 +2103,7 @@ async function mount(el, THREE, mods, assets) {
   function releaseGPU(snapshot) {
     if (building) { buildGen++; return; }      // cancels the setup in progress; it cleans up after itself
     if (!renderer) return;
-    if (snapshot !== false && gpuReady) {
+    if (snapshot !== false && gpuReady && !VID) {
       try {
         renderNow();
         poster.width = glCanvas.width; poster.height = glCanvas.height;
@@ -2057,6 +2128,15 @@ async function mount(el, THREE, mods, assets) {
     glCanvas.remove();
     renderer = null; glCanvas = null; releasing = false; gpuReady = false;
     simOn = false; fade = 0; snapReady = false; ffPending = false;
+    if (VID) {                                   // back to the video until the next touch
+      wantLive = false; warm = false; revealed = false; revealing = false; scripted = false; syncProbe = false;
+      deferProbe = false; urgent = false;
+      userPos = userDep = null; pendingPulse = false;
+      hover = false; dragging = false; parX = parY = parTX = parTY = 0;
+      showLiveOnly(false);
+      window.FXVideo.unreveal(el);
+      attractOn = true; shownDep = -1; attractSync();
+    }
   }
   function onContextLost(e) {
     e.preventDefault();
@@ -2066,7 +2146,7 @@ async function mount(el, THREE, mods, assets) {
       if (dead) return;
       releaseGPU(false);
       poster.style.opacity = '1';
-      if (near) createGPU().catch(gpuFailed);
+      if (near && !VID) createGPU().catch(gpuFailed);   // with a video: rebuilt on the next touch
     }, 0);
   }
 
@@ -2074,7 +2154,7 @@ async function mount(el, THREE, mods, assets) {
   function sizeRenderer() {
     if (!renderer || !W) return;
     const cap = mode === 'gpu' ? DPR_POST : W < 480 ? 1.5 : 2;
-    dpr = Math.max(0.75, Math.min(cap, window.devicePixelRatio || 1) * dprScale);
+    dpr = CAP ? CAP.dpr || 2 : Math.max(0.6, Math.min(cap, window.devicePixelRatio || 1) * dprScale);
     renderer.setPixelRatio(dpr);
     renderer.setSize(W, H, false);
     resizePost();
@@ -2117,7 +2197,7 @@ async function mount(el, THREE, mods, assets) {
     const pad = clamp(W * 0.03, 10, 16);
     const hintR = hint.style.display === 'none' ? 0 : 14 + hint.offsetWidth;
     SX0 = Math.round(Math.max(W * 0.42, hintR + 14)); SW = Math.round(W - pad) - SX0;
-    SY0 = Math.round(pad); SH = Math.round(clamp(H * 0.25, 58, 112));
+    SY0 = Math.round(pad); SH = Math.round(clamp(H * 0.25, 58, 120));   // proportional up to 480 px: the 4:3 video is rendered at 640x480
     crackTagW = crackTag.offsetWidth || 64; crackTagH = crackTag.offsetHeight || 20;
     layoutScope();
     frameCamera();
@@ -2216,6 +2296,9 @@ async function mount(el, THREE, mods, assets) {
   /* pulses */
   function pulse() {
     if (!renderer || !gpuReady || !sim) return;
+    resetPulse();
+  }
+  function resetPulse() {
     pulseId++;
     step = 0; readFrom = 0; simOn = true; fading = false; fade = 1; acc = 0; delayTxt = '';
     liveN = 0; pickM = -1; rxEnv = 0;
@@ -2268,8 +2351,11 @@ async function mount(el, THREE, mods, assets) {
     snapReady = true;
   }
   // Read back this frame's receiver samples asynchronously, so the GPU never stalls.
-  function readProbe() {
+  function readProbe(sync) {
     if (mode !== 'gpu') return;
+    // replaying: read in batches (each read stalls the GPU), except where the early fade is decided
+    if (deferProbe && !sync && !(simOn && !fading && step > 0.55 * sim.win)) return;
+    sync = sync || syncProbe;
     const k1 = Math.min(step, sim.win), k0 = readFrom;
     if (k1 <= k0) return;
     readFrom = k1;
@@ -2287,7 +2373,8 @@ async function mount(el, THREE, mods, assets) {
       if (!raf && renderer) { drawScope(); }
     };
     try {
-      renderer.readRenderTargetPixelsAsync(rt, k0, 0, n, 1, buf).then(done, () => { /* context went away */ });
+      if (sync) { renderer.readRenderTargetPixels(rt, k0, 0, n, 1, buf); done(); }
+      else renderer.readRenderTargetPixelsAsync(rt, k0, 0, n, 1, buf).then(done, () => { /* context went away */ });
     } catch (err) {
       try { renderer.readRenderTargetPixels(rt, k0, 0, n, 1, buf); done(); } catch (e) { /* ignore */ }
     }
@@ -2328,8 +2415,8 @@ async function mount(el, THREE, mods, assets) {
   /* per-frame update */
   function advance(dt) {
     const now = performance.now();
-    posF += (posT - posF) * (rm ? 1 : 1 - Math.exp(-dt * 20)); if (Math.abs(posT - posF) < 2e-4) posF = posT;
-    dep += (depT - dep) * (rm ? 1 : 1 - Math.exp(-dt * 14)); if (Math.abs(depT - dep) < 0.03) dep = depT;
+    posF = rm ? posT : easeTo(posF, posT, 20, 2e-4, dt);
+    dep = rm ? depT : easeTo(dep, depT, 14, 0.03, dt);
     if (posU !== posF || depU !== dep) updateCrackU();
     // the tracker box lags a little behind the crack, like a detector would
     const cu = sharedU.uCrack.value, hw = Math.max(cu.z, cu.w) + 0.022;
@@ -2342,7 +2429,7 @@ async function mount(el, THREE, mods, assets) {
     }
     box.settled = box.x0 === tx0 && box.x1 === tx1 && box.q1 === tq1;
     // automatic pulses while on screen, and a fresh pulse shortly after the crack changes
-    if (renderer && !rm) {
+    if (renderer && !rm && !scripted) {
       if (onScreen && docVisible && now >= nextPulseAt) pulse();
       else if (changedAt > 0 && now - changedAt > 320 && !dragging) { if (changedAt > lastPulseAt) pulse(); changedAt = -1; }
     }
@@ -2371,7 +2458,7 @@ async function mount(el, THREE, mods, assets) {
     const rxT = simOn && !rm && liveN > 0 ? clamp(Math.abs(traceM[liveN - 1]) / peakNorm(), 0, 1.2) : 0;
     glowRx = rxT > glowRx ? glowRx + (rxT - glowRx) * (1 - Math.exp(-dt / 0.03)) : glowRx * Math.exp(-dt / 0.22);
     if (glowRx < 0.003) glowRx = 0;
-    if (!rm) {
+    if (!rm && !scripted && !(VID && now - revealAt < 500)) {   // the camera holds the video's view through the crossfade
       parX += (parTX - parX) * (1 - Math.exp(-dt / 0.4)); parY += (parTY - parY) * (1 - Math.exp(-dt / 0.4));
       if (Math.abs(parX - parTX) < 1e-3) parX = parTX;
       if (Math.abs(parY - parTY) < 1e-3) parY = parTY;
@@ -2434,19 +2521,28 @@ async function mount(el, THREE, mods, assets) {
     if (!rm && (parX !== parTX || parY !== parTY)) return true;
     return changedAt > 0;
   }
-  // If frames keep running long (a slow GPU), render at a lower scale; the post stack is fill-bound.
+  // Adaptive quality for a slow GPU (the post stack is fill-bound): when the median frame interval
+  // over about a second of animation is above 22 ms, step down one level, without a new context:
+  // first the render scale, then GTAO, then SMAA, then the scale once more.
+  const PERF_STEPS = [
+    () => { dprScale = 0.82; sizeRenderer(); },
+    () => { dprScale = 0.68; sizeRenderer(); },
+    () => { aoOn = false; ssaoU.uSSAOOn.value = 0; },
+    () => { smaaOn = false; },
+    () => { dprScale = 0.55; sizeRenderer(); },
+  ];
   function watchPerf(dtMs) {
-    if (!post || dprScale <= 0.67) return;
-    perfFrames++;
-    if (dtMs > 26) slowFrames++;
-    if (perfFrames >= 90) {
-      if (slowFrames > 45) { dprScale = Math.max(0.67, dprScale - 0.17); sizeRenderer(); }
-      perfFrames = slowFrames = 0;
-    }
+    if (!post || perfLevel >= PERF_STEPS.length) return;
+    if (dtMs > 250) { perfT.length = 0; return; }     // a stall (tab switch, GC), not the frame rate
+    perfT.push(dtMs);
+    if (perfT.length < 60) return;
+    const med = perfT.slice().sort((a, b) => a - b)[perfT.length >> 1];
+    perfT.length = 0;
+    if (med > 22) PERF_STEPS[perfLevel++]();
   }
   function frameLoop(now) {
     raf = 0;
-    if (dead || !renderer || !gpuReady) return;
+    if (dead || !renderer || !gpuReady || (VID && !revealed)) return;
     if (!onScreen || !docVisible) { lastT = 0; return; }
     if (lastT) watchPerf(now - lastT);
     const dt = clamp(lastT ? (now - lastT) / 1000 : 1 / 60, 0, 0.05);
@@ -2458,6 +2554,7 @@ async function mount(el, THREE, mods, assets) {
   }
   function kick() {
     if (autoTimer) { clearTimeout(autoTimer); autoTimer = 0; }
+    if (CAP || (VID && !revealed)) return;
     if (raf || dead || !renderer || !gpuReady || !onScreen || !docVisible || !W) return;
     lastT = 0;
     raf = requestAnimationFrame(frameLoop);
@@ -2465,6 +2562,7 @@ async function mount(el, THREE, mods, assets) {
   function armAuto() {
     if (autoTimer) clearTimeout(autoTimer);
     autoTimer = 0;
+    if (CAP || (VID && !revealed)) return;
     if (rm || dead || !renderer || !gpuReady || !onScreen || !docVisible) return;
     autoTimer = setTimeout(() => { autoTimer = 0; kick(); }, Math.max(30, nextPulseAt - performance.now()));
   }
@@ -2488,9 +2586,20 @@ async function mount(el, THREE, mods, assets) {
   const crackX = () => (sharedU.uCrack.value.x - 0.5) * L;
   const nearCrack = (p) => p.onSlab && p.x != null && Math.abs(p.x - crackX()) < 0.22;
   function setPos(t) {
-    posT = clamp(t, 0, 1);
+    t = clamp(t, 0, 1);
+    // before the live scene is in, the move is applied once it has taken over (and leaves a replay
+    // in progress alone)
+    if (VID && !revealed) { userPos = t; if (revealing) return; }
+    posT = t;
     if (rm) posF = posT;
     changedAt = performance.now();
+    kick();
+  }
+  // Pulse button / Enter: before the live scene is in, remember it for reveal()
+  function doPulse() {
+    touched = true;
+    if (VID && !revealed) { pendingPulse = true; return; }
+    if (rm) startStill(); else pulse();
     kick();
   }
   on(stage, 'pointerdown', (e) => {
@@ -2529,32 +2638,227 @@ async function mount(el, THREE, mods, assets) {
     kick();
   };
   on(stage, 'pointerup', endDrag);
-  on(stage, 'pointercancel', endDrag);
+  on(stage, 'pointercancel', (e) => { if (VID && !revealed) userPos = null; endDrag(e); });   // e.g. a finger that scrolls the page
   on(stage, 'lostpointercapture', endDrag);
   on(stage, 'pointerleave', (e) => { if (e.pointerType === 'mouse') { hover = false; parTX = 0; parTY = 0; kick(); } });
   on(stage, 'keydown', (e) => {
-    let t = posT;
+    let t = VID && !revealed && userPos != null ? userPos : posT;
     const k = e.shiftKey ? 0.1 : 0.03;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') t -= k;
     else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') t += k;
     else if (e.key === 'Home') t = 0;
     else if (e.key === 'End') t = 1;
-    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (rm) startStill(); else pulse(); kick(); return; }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); doPulse(); return; }
     else return;
     e.preventDefault();
     touched = true;
     setPos(t);
   });
-  on(btn, 'click', () => { touched = true; if (rm) startStill(); else pulse(); kick(); });
+  on(btn, 'click', doPulse);
   on(range, 'input', () => {
-    depT = clamp(parseFloat(range.value) || D0, DMIN, DMAX);
+    attractOn = false;
+    const v = clamp(parseFloat(range.value) || D0, DMIN, DMAX);
+    shownDep = Math.round(v);
+    ro.textContent = Math.round(v) + ' mm';
+    range.setAttribute('aria-valuetext', Math.round(v) + ' millimetres, illustrative');
+    if (VID && !revealed) { userDep = v; if (revealing) return; }
+    depT = v;
     if (rm) dep = depT;
-    ro.textContent = Math.round(depT) + ' mm';
-    range.setAttribute('aria-valuetext', Math.round(depT) + ' millimetres, illustrative');
     touched = true;
     changedAt = performance.now();
     kick();
   });
+
+  /* ── pre-rendered video: the attract script, and handing over to the live scene ── */
+  // The script's crack setting changes at the start of each cycle (already settled by then) and at
+  // MOVE_AT, after the wave has died away; a pulse fires at the start of each cycle.
+  function schedTarget(n) {
+    const f = n % PERIOD, k = Math.floor(f / CYC), ph = f % CYC;
+    return ph === 0 ? SCRIPT[k] : ph === MOVE_AT ? SCRIPT[(k + 1) % SCRIPT.length] : null;
+  }
+  function setSettled(c) {
+    posF = posT = c.pos; dep = depT = c.dep; updateCrackU();
+    box.init = false; glowTx = glowRx = 0; changedAt = -1;
+    simOn = false; fading = false; fade = 0; ffPending = false;
+  }
+  // One 1/60 s step of the script: exactly what the capture renders, frame by frame.
+  function schedStep() {
+    const f = sched % PERIOD, tg = schedTarget(f);
+    if (tg) { posT = tg.pos; depT = tg.dep; }
+    if (f % CYC === 0) resetPulse();
+    advance(1 / 60);
+    sched++;
+  }
+  // The crack along the script (no GPU needed): for the live controls over the video, and for
+  // grabbing the crack where the video shows it. atab[2n], atab[2n + 1]: position and depth after n steps.
+  let atab = null;
+  function attractTable() {
+    atab = new Float32Array(PERIOD * 2);
+    let p = SCRIPT[0].pos, d = SCRIPT[0].dep, pT = p, dT = d;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let n = 0; n < PERIOD; n++) {
+        const tg = schedTarget(n);
+        if (tg) { pT = tg.pos; dT = tg.dep; }
+        p = easeTo(p, pT, 20, 2e-4, 1 / 60); d = easeTo(d, dT, 14, 0.03, 1 / 60);
+        if (pass) { const i = (n + 1) % PERIOD; atab[2 * i] = p; atab[2 * i + 1] = d; }
+      }
+    }
+  }
+  // Steps since the script's first pulse for the frame the video is showing, 1..PERIOD.
+  function videoSched() {
+    const n = (VIDEO_T0 + Math.floor(window.FXVideo.time(el) * 60 + 1e-3) + 1) % PERIOD;
+    return n === 0 ? PERIOD : n;
+  }
+  // While the video plays, the slider, readout and the crack the pointer can grab follow it.
+  function attractSync() {
+    if (!VID || !attractOn || !atab || revealed || revealing) return;
+    const n = videoSched() % PERIOD, p = atab[2 * n], d = atab[2 * n + 1];
+    if (p !== posF || d !== dep) { posF = posT = p; dep = depT = d; updateCrackU(); }
+    showDepth(d);
+  }
+  function showDepth(d) {
+    const r = Math.round(d);
+    if (r === shownDep) return;
+    shownDep = r;
+    range.value = String(r);
+    ro.textContent = r + ' mm';
+    range.setAttribute('aria-valuetext', r + ' millimetres, illustrative');
+  }
+  // One pulse through the uncracked copy (the "no crack" scope trace), in slices; its cracked trace
+  // is not shown.
+  async function runReference(yld) {
+    if (refDone || !sim) return;
+    resetPulse();
+    renderer.autoClear = false;
+    let t = performance.now();
+    while (step < sim.win) {
+      simStep();
+      if (yld && performance.now() - t > SLICE_MS) {
+        renderer.autoClear = true; renderer.setRenderTarget(null);
+        await yld();
+        renderer.autoClear = false; t = performance.now();
+      }
+    }
+    renderer.autoClear = true;
+    if (mode === 'gpu') { renderer.setRenderTarget(null); readProbe(true); }
+    simOn = false; fade = 0; fading = false; glowTx = glowRx = 0; rxEnv = 0;
+    liveN = 0; pickM = -1; delayTxt = ''; traceM.fill(0); scopeDirty = true;
+    if (mode === 'gpu') { gpuClear(); renderer.setRenderTarget(null); } else cpuClear();
+  }
+  // Replay the script from the last pulse to the frame the video shows (the model is deterministic),
+  // in slices, catching up with the video as it plays on meanwhile.
+  async function replayToVideo(ok) {
+    scripted = true; syncProbe = true; deferProbe = true;
+    const target = () => { let a = videoSched(); while (a < sched - CYC) a += PERIOD; return a; };
+    try {
+      const n = videoSched(), k = Math.floor((n - 1) / CYC);
+      setSettled(SCRIPT[k]);
+      sched = k * CYC;
+      let t = performance.now(), guard = 0;
+      for (let tgt = n; sched < tgt && guard < 2 * PERIOD; tgt = target(), guard++) {
+        schedStep();
+        if (performance.now() - t > 10) {
+          renderer.setRenderTarget(null);
+          readProbe(true);
+          await macroYield();
+          if (!ok()) return false;
+          t = performance.now();
+        }
+      }
+      if (mode === 'gpu') { renderer.setRenderTarget(null); readProbe(true); }
+    } finally { scripted = false; syncProbe = false; deferProbe = false; }
+    // carry on with the video's rhythm: the next automatic pulse comes when the video's would
+    const s0 = Math.floor((sched - 1) / CYC) * CYC, now = performance.now();
+    lastPulseAt = now - (sched - s0) * 1000 / 60;
+    nextPulseAt = lastPulseAt + AUTO_PERIOD * 1000;
+    return true;
+  }
+  // A crack moved or deepened before the live scene was in takes effect now.
+  function applyUser() {
+    let any = false;
+    if (userPos != null) { posT = userPos; any = true; }
+    if (userDep != null) { depT = userDep; any = true; }
+    userPos = userDep = null;
+    return any;
+  }
+  // Fade the live scene in over the video, from the frame the video is showing: the same moment
+  // of the same pulse when the visitor just touched the card; with Pulse, a fresh pulse on the
+  // crack the video shows; a moved crack or a new depth eases in from the video's crack, and a
+  // fresh pulse follows.
+  async function reveal() {
+    if (!VID || revealed || revealing || !renderer || !gpuReady) return;
+    revealing = true;
+    parX = parY = 0;
+    const gen = gpuGen;
+    const ok = () => !dead && !!renderer && gpuGen === gen && revealing;
+    if (rm) { applyUser(); pendingPulse = false; startStill(); }
+    else if (pendingPulse) {
+      const n = videoSched() % PERIOD;
+      setSettled({ pos: atab[2 * n], dep: atab[2 * n + 1] });
+      applyUser();
+      pendingPulse = false;
+      pulse();
+    } else {
+      if (!(await replayToVideo(ok)) || !ok()) { revealing = false; return; }
+      if (applyUser()) changedAt = performance.now();
+      if (pendingPulse) { pendingPulse = false; pulse(); }   // Pulse pressed while the replay ran
+    }
+    revealing = false; revealed = true; revealAt = performance.now();
+    lastT = 0;
+    shownDep = -1; showDepth(depT);              // the slider shows the live crack from here on
+    showLiveOnly(true);
+    renderNow();
+    window.FXVideo.reveal(el, glCanvas);
+    kick();
+  }
+  function wake(kind) {
+    if (dead) return;
+    if (kind === 'go') {
+      // the controls keep following the video until the live scene takes over (unless the visitor
+      // takes the slider)
+      wantLive = true; urgent = true;
+      if (renderer && gpuReady) reveal();
+      else if (!renderer) createGPU().catch(gpuFailed);   // reveal() follows the build
+    } else if (!renderer) { warm = true; createGPU().catch(gpuFailed); }
+  }
+
+  /* capture (tools/capture/capture.mjs) */
+  // The capture stage does not load the site's web font: fetch it, so the baked labels match the
+  // live controls.
+  async function capFonts() {
+    const faces = [FONT, FONT_S, '650 11.5px Archivo', '650 11px Archivo'];
+    const tmo = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (!document.fonts.check(FONT)) {
+      const l = document.createElement('link');
+      l.rel = 'stylesheet';
+      l.href = 'https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap';
+      document.head.appendChild(l);
+      await Promise.race([new Promise((r) => { l.onload = l.onerror = r; }), tmo(8000)]);
+    }
+    try { await Promise.race([Promise.all(faces.map((f) => document.fonts.load(f))), tmo(8000)]); } catch (err) { /* fallback font */ }
+    if (!document.fonts.check(FONT)) console.warn('[wave3d-pr] capture: Archivo did not load; the labels use the fallback font');
+  }
+  function capReady() {
+    near = true; onScreen = true;
+    window.__capInfo = { frames: PERIOD, period: PERIOD, crossfade: 0, t0: VIDEO_T0 };
+    window.__capBegin = () => {
+      scripted = true; syncProbe = true;
+      setSettled(SCRIPT[0]);
+      sched = 0;
+      for (let i = 0; i < VIDEO_T0; i++) schedStep();
+      if (mode === 'gpu') renderer.setRenderTarget(null);
+      capOn = true;
+    };
+    const loop = () => {
+      if (dead || !renderer) return;
+      requestAnimationFrame(loop);
+      if (capOn) schedStep();
+      renderNow();
+    };
+    renderNow();
+    el.dataset.capLive = '1';
+    requestAnimationFrame(loop);
+  }
 
   /* lifecycle */
   let resizeObs = null;
@@ -2585,6 +2889,7 @@ async function mount(el, THREE, mods, assets) {
   // build itself waits for a turn from the shared scheduler and runs in idle-time chunks.
   const ensure = () => {
     if (renderer || dead || !near) return;
+    if (VID && !wantLive && !warm) return;      // with a video: only once a visitor touches the card
     createGPU().catch(gpuFailed);
   };
   if ('IntersectionObserver' in window) {
@@ -2618,8 +2923,27 @@ async function mount(el, THREE, mods, assets) {
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => { if (!dead && W) relayout(); });
   }
-  // First renderer now: start() runs because the card is near. If it fails, the card goes to the
-  // 2D figure.
+  on(range, 'pointerdown', () => { attractOn = false; });
+  on(range, 'focus', () => { attractOn = false; });
   near = true;
-  createGPU().catch(gpuFailed);
+  if (VID) {
+    // The video plays; the live controls follow it. The renderer is built when a visitor touches the
+    // card (FXVideo: 'warm' on a resting mouse or focus, 'go' on a click, tap, drag, key or slider).
+    attractTable();
+    const v = window.FXVideo.video(el);
+    if (v.requestVideoFrameCallback) {
+      let vf = 0;
+      const onVF = () => { if (dead) return; attractSync(); vf = v.requestVideoFrameCallback(onVF); };
+      vf = v.requestVideoFrameCallback(onVF);
+      on(v, 'playing', () => { if (v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(vf); vf = v.requestVideoFrameCallback(onVF); });
+    } else on(v, 'timeupdate', attractSync);
+    on(v, 'seeked', attractSync);
+    attractSync();
+    const w = el._fxWake || (el._fxWake = { kind: null, fn: null });
+    w.fn = wake;
+    if (w.kind) wake(w.kind);
+  } else {
+    // First renderer now: start() runs because the card is near.
+    createGPU().catch(gpuFailed);
+  }
 }

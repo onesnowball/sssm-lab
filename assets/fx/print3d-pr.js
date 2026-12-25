@@ -46,6 +46,11 @@ const TAU = Math.PI * 2;
 const PRINT = 0, DONE = 1, COLLAPSE = 2, CLEAR = 3;
 const FONT = '600 12px Archivo, "Helvetica Neue", Arial, sans-serif';
 const reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+// Offline render for the pre-rendered video (tools/capture/): top quality tier at the capture's pixel
+// ratio, no film grain (it would only cost bitrate), controls hidden by the capture stage.
+const CAP = window.__FX_CAPTURE || null;
+// The video loops one print cycle; its first frame is 61 steps of 1/60 s after preroll().
+const VIDEO_T0_STEPS = 61;
 let uid = 0;
 
 if (NODES.length && ROOT.classList.contains('webgl')) boot();
@@ -405,11 +410,15 @@ varying vec2 vUv;
 float bayer2(vec2 a) { a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }
 float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
 void main() {
-  float d0 = texture2D(tDepth, vUv).x;
+  // This pass runs at half resolution, so each pixel centre falls exactly between two depth texels;
+  // which one a nearest fetch returns then flips with rounding, row by row, and showed as horizontal
+  // stripes on the floor at some card sizes. Fetch from a texel centre instead.
+  vec2 uv = (floor(vUv / uTexel) + 0.5) * uTexel;
+  float d0 = texture2D(tDepth, uv).x;
   if (d0 >= 0.99999) { gl_FragColor = vec4(1.0); return; }
-  vec3 P = viewPos(vUv);
-  vec3 pr = viewPos(vUv + vec2(uTexel.x, 0.0)), pl = viewPos(vUv - vec2(uTexel.x, 0.0));
-  vec3 pu = viewPos(vUv + vec2(0.0, uTexel.y)), pd = viewPos(vUv - vec2(0.0, uTexel.y));
+  vec3 P = viewPos(uv);
+  vec3 pr = viewPos(uv + vec2(uTexel.x, 0.0)), pl = viewPos(uv - vec2(uTexel.x, 0.0));
+  vec3 pu = viewPos(uv + vec2(0.0, uTexel.y)), pd = viewPos(uv - vec2(0.0, uTexel.y));
   vec3 ddx = abs(pr.z - P.z) < abs(P.z - pl.z) ? pr - P : P - pl;
   vec3 ddy = abs(pu.z - P.z) < abs(P.z - pd.z) ? pu - P : P - pd;
   vec3 N = normalize(cross(ddx, ddy));
@@ -506,7 +515,9 @@ uniform float uGrain;
 #include <tonemapping_pars_fragment>
 #include <colorspace_pars_fragment>
 varying vec2 vUv;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+// sin-free hash (Dave Hoskins): a sin() hash of pixel coordinates loses precision on Apple GPUs and
+// shows as horizontal banding
+float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 void main() {
   vec3 c = texture2D(tDiffuse, vUv).rgb;
   vec2 q = (vUv - 0.5) * vec2(uRes.x / uRes.y, 1.0);
@@ -583,7 +594,12 @@ function mount(el, THREE, X) {
       '.fx canvas.fx3d-stage{cursor:pointer}.fx canvas.fx3d-stage:focus{outline:none}';
     document.head.appendChild(st);
   }
-  el.insertBefore(poster, el.firstChild);
+  // With a pre-rendered video (assets/fx/fx-video.js) the video is the still: no poster canvas, and the
+  // gauge (baked into the video) shows only with the live scene.
+  const VID = !CAP && !!(window.FXVideo && window.FXVideo.has(el));
+  let wantLive = !VID, warm = false, revealed = false, goAt = 0;
+  if (!VID) el.insertBefore(poster, el.firstChild);
+  if (VID) gauge.style.visibility = 'hidden';
   el.append(gauge, hint, ui);
   el.dataset.fxMounted = '3d';
   el.dataset.fx3d = 'on';
@@ -1677,7 +1693,7 @@ function mount(el, THREE, X) {
   // Quality tiers: desktop-size cards get MSAA x4, 12-sample AO and depth of field; small cards
   // and phones get MSAA x2, 8-sample AO, no depth of field and a smaller shadow map.
   let post = null, tier = null, texReady = 0;
-  const tierFor = (w) => (w >= 480
+  const tierFor = (w) => (CAP ? { name: 'cap', msaa: 4, ao: 16, dof: true, shadow: 4096, dprMax: CAP.dpr || 2 } : w >= 480
     ? { name: 'full', msaa: 4, ao: 12, dof: true, shadow: 2048, dprMax: 2 }
     : { name: 'lite', msaa: 2, ao: 8, dof: false, shadow: 1024, dprMax: 1.5 });
   const focusV = new THREE.Vector3();
@@ -1709,7 +1725,7 @@ function mount(el, THREE, X) {
     });
     p.finalMat = new THREE.RawShaderMaterial({
       defines: { AGX_TONE_MAPPING: '', SRGB_TRANSFER: '' },
-      uniforms: { tDiffuse: { value: p.comp.texture }, toneMappingExposure: { value: 0.95 }, uRes: { value: new THREE.Vector2() }, uTime: { value: 0 }, uVignette: { value: 0.46 }, uGrain: { value: 0.028 } },
+      uniforms: { tDiffuse: { value: p.comp.texture }, toneMappingExposure: { value: 0.95 }, uRes: { value: new THREE.Vector2() }, uTime: { value: 0 }, uVignette: { value: 0.46 }, uGrain: { value: CAP ? 0 : 0.028 } },
       vertexShader: FINAL_VERT, fragmentShader: FINAL_FRAG, depthTest: false, depthWrite: false,
     });
     p.bloom = new X.UnrealBloomPass(new THREE.Vector2(256, 256), 0.3, 0.4, 6.0);
@@ -1786,15 +1802,17 @@ function mount(el, THREE, X) {
     return r;
   }
 
-  function hdrTexture(d, buf, small) {
+  function hdrTexture(d, buf, small, mip) {
     // decoded in the worker; HDRLoader on the main thread only if that failed
     const t = d ? (small ? new THREE.DataTexture(d.small, d.w2, d.h2, THREE.RGBAFormat, THREE.HalfFloatType)
       : new THREE.DataTexture(d.data, d.w, d.h, THREE.RGBAFormat, THREE.HalfFloatType)) : new X.HDRLoader().createDataTexture(buf);
     t.colorSpace = THREE.LinearSRGBColorSpace;
     t.needsUpdate = true;
     t.mapping = THREE.EquirectangularReflectionMapping;
-    t.generateMipmaps = false;
-    t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter;
+    // The sky is seen minified (the far floor): without mipmaps its fine lines alias into horizontal
+    // stripes at some card sizes. Half-float mipmaps need a renderable half-float format.
+    t.generateMipmaps = !!mip;
+    t.minFilter = mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter; t.magFilter = THREE.LinearFilter;
     t.flipY = true;
     S.disposables.push(t);
     return t;
@@ -1842,7 +1860,8 @@ function mount(el, THREE, X) {
       const buf = await S.hdrBuf, d = await S.hdrData;
       if (!alive()) return bail();
       if (buf) {
-        chunk('hdr', () => { S.hdr = hdrTexture(d, buf); S.hdrEnv = d ? hdrTexture(d, buf, true) : S.hdr; });
+        const mip = !!d && (r.extensions.has('EXT_color_buffer_float') || r.extensions.has('EXT_color_buffer_half_float'));
+        chunk('hdr', () => { S.hdr = hdrTexture(d, buf, false, mip); S.hdrEnv = d ? hdrTexture(d, buf, true) : S.hdr; });
         await yieldToMain();
       }
     }
@@ -1960,10 +1979,13 @@ function mount(el, THREE, X) {
         canvas = r.domElement;
         canvas.addEventListener('webglcontextlost', onLost, false);
         canvas.addEventListener('click', restart);
-        el.insertBefore(canvas, poster.nextSibling);
+        if (VID) canvas.classList.add('fx-live');      // hidden over the video until reveal()
+        el.insertBefore(canvas, VID ? window.FXVideo.video(el).nextSibling : poster.nextSibling);
         layout();
         tDirtyAll = true;
         if (rm) renderStill(); else renderNow();
+        if (VID && wantLive) reveal();
+        if (CAP) el.dataset.capLive = '1';
       });
     } catch (err) {
       console.warn('[print3d-pr] WebGL figure failed; showing the 2D figure.', err);
@@ -1987,7 +2009,7 @@ function mount(el, THREE, X) {
 
   function releaseRenderer(keepStill) {
     if (!renderer) return;
-    if (keepStill) snapshot();
+    if (keepStill && !VID) snapshot();
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     const r = renderer, cv = canvas;
     renderer = null; canvas = null;
@@ -2001,6 +2023,11 @@ function mount(el, THREE, X) {
       r.forceContextLoss();
     } catch (err) { /* ignore */ }
     cv.remove();
+    if (VID) {                                    // back to the video until the next touch
+      revealed = false; wantLive = false; warm = false;
+      gauge.style.visibility = 'hidden';
+      window.FXVideo.unreveal(el);
+    }
   }
 
   function onLost(e) {
@@ -2011,7 +2038,7 @@ function mount(el, THREE, X) {
     console.warn('[print3d-pr] WebGL context lost.');
     releaseRenderer(false);
     if (losses > 2) { setTimeout(() => fallback(el), 0); return; }
-    setTimeout(() => { if (!dead && near && docVisible) ensureRenderer(); }, 800);
+    setTimeout(() => { if (!dead && near && docVisible && !VID) ensureRenderer(); }, 800);
   }
 
   // Image-based light, prefiltered through PMREM: the photographed workshop once its HDR has
@@ -2329,7 +2356,7 @@ function mount(el, THREE, X) {
   }
 
   /* ── loop ──────────────────────────────────────────── */
-  const running = () => !!renderer && !dead && onScreen && docVisible && !rm && W > 0;
+  const running = () => !!renderer && !dead && onScreen && docVisible && !rm && W > 0 && (!VID || revealed);
   function frame(ts) {
     raf = 0;
     if (!running()) return;
@@ -2383,8 +2410,49 @@ function mount(el, THREE, X) {
 
   showSpeed();
   // Open mid-print, so the first glimpse already shows a few layers and the glow-to-grey gradient.
-  const preroll = () => { resetPrint(); if (!rm) for (let i = 0; i < 330; i++) update(1 / 60); };
+  const preroll = () => { seed = 6; resetPrint(); if (!rm) for (let i = 0; i < 330; i++) update(1 / 60); };
   preroll();
+
+  /* ── pre-rendered video and waking the live scene ──── */
+  // The live scene starts on the frame the visitor was watching: the video is one default print
+  // cycle rendered from preroll(), and the model is deterministic, so replay it to the same moment.
+  function syncToVideo() {
+    if (rm) return;
+    const t = window.FXVideo.time(el);
+    preroll();
+    const n = Math.round(t * 60) + VIDEO_T0_STEPS;
+    for (let i = 0; i < n; i++) update(1 / 60);
+  }
+  function reveal() {
+    if (revealed || !canvas) return;
+    revealed = true;
+    // catch up on the time the build took, so the live scene picks up where the video is now
+    const lag = Math.min(4, Math.max(0, (performance.now() - goAt) / 1000));
+    for (let i = 0, n = Math.round(lag * 60); i < n; i++) update(1 / 60);
+    gauge.style.visibility = '';
+    window.FXVideo.reveal(el, canvas);
+    if (rm) renderStill(); else renderNow();
+    sync();
+  }
+  if (VID) {
+    window.FXVideo.onWake(el, (kind) => {
+      if (dead) return;
+      if (kind === 'go') {
+        if (!wantLive) { wantLive = true; goAt = performance.now(); syncToVideo(); }
+        if (renderer && canvas) reveal(); else ensureRenderer();
+      } else if (!renderer) { warm = true; ensureRenderer(); }
+    });
+  }
+  if (CAP) {
+    // one default print cycle, reset to reset, so the video loops on itself (plus a second that
+    // tools/capture/encode.mjs dissolves into the start)
+    seed = 6; resetPrint();
+    let n = 0, left = false;
+    for (; n < 30000; n++) { update(1 / 60); if (mode !== PRINT) left = true; else if (left) break; }
+    window.__capInfo = { frames: n + 1 + 60, period: n + 1, crossfade: 1 };
+    window.__capBegin = () => { preroll(); };
+    preroll();
+  }
 
   const ro = new ResizeObserver(() => {
     if (!layout() || !renderer) return;
@@ -2400,7 +2468,7 @@ function mount(el, THREE, X) {
   const ioNear = new IntersectionObserver((es) => {
     if (!es[es.length - 1].isIntersecting) return;
     near = true;
-    if (!renderer) ensureRenderer();
+    if (!renderer && (!VID || wantLive || warm)) ensureRenderer();
   }, { rootMargin: '150% 0px' });
   const ioFar = new IntersectionObserver((es) => {
     if (es[es.length - 1].isIntersecting) return;

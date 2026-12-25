@@ -2,9 +2,12 @@
    relief from the LOLA laser-altimeter elevation model (normal maps derived offline),
    with a hard sun terminator, faint earthshine, stars and a slow spin. An illustrative
    beehive dome prints itself ring by ring near the lunar south pole.
-   Mounts on every [data-fx="moon"] when <html> has the `webgl` class; if three.js, the
-   WebGL context or the textures fail, it hands the figure to the 2D canvas version
-   (assets/fx/moon.js exposes it as FX2D.moon). Textures: assets/fx/moon/ (NASA SVS).
+   Mounts on every [data-fx="moon"] when <html> has the `webgl` class. Textures: assets/fx/moon/
+   (NASA SVS).
+   Pre-rendered video (assets/fx/fx-video.js, tools/capture/): the card opens on a video of this very
+   scene playing the attract loop below; the live scene is only built when a visitor touches the card,
+   starts on the frame the video was showing and fades in over it. If three.js, WebGL or the textures
+   fail, the video stays and the controls go. (Without a video in the card it runs live as before.)
    Setup (context, shaders, texture decode and upload) runs in short tasks, in turn with the other
    figures (fx-sched.js), so scrolling never stalls on it. */
 
@@ -29,12 +32,22 @@ const RATE = 1.2;                     // rings per second
 const HOLD = 7;                       // seconds the finished dome stays before it prints again
 const LEG_R = DOME_R * 1.6, APEX = DOME_H * 1.75;
 
+// Offline render for the pre-rendered video (tools/capture/): top quality at the capture's pixel ratio.
+const CAP = window.__FX_CAPTURE || null;
+// Attract loop (what the video shows, s after a print starts): one print cycle of the dome, which also
+// sets the loop's length, with one full turn of the Moon; fly down to the habitat while it prints,
+// circle it (the turn runs DEMO_ORBIT times faster there), fly back out. The video starts at
+// DEMO_POSTER (far view, finished dome), so the poster shows the whole Moon with the habitat.
+const DEMO_IN = 3.0, DEMO_OUT = 13.6, DEMO_POSTER = 16.5, DEMO_ORBIT = 1.3;
+
 let threeP = null;
 const loadThree = () => threeP || (threeP = import('three'));
 
 function fallback(el, why) {
   if (el.__moon3dDispose) { try { el.__moon3dDispose(); } catch (_) { /* ignore */ } el.__moon3dDispose = null; }
-  if (why) console.warn('[moon3d] using the 2D Moon:', (why && why.message) || why);
+  if (why) console.warn('[moon3d] WebGL Moon unavailable:', (why && why.message) || why);
+  // the pre-rendered video stays; there is no 2D figure any more
+  if (window.FXVideo && window.FXVideo.has(el)) { window.FXVideo.unreveal(el); return; }
   const f = window.FX2D && window.FX2D.moon;
   if (typeof f === 'function') f(el);
 }
@@ -176,12 +189,16 @@ attribute float aPh;
 uniform float uPx;
 uniform float uTime;
 uniform float uTw;
+uniform float uLoop;
 varying vec3 vCol;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
   gl_PointSize = aSize * uPx;
-  vCol = aCol * (1.0 + uTw * 0.35 * sin(uTime * (0.5 + aPh * 1.9) + aPh * 50.0));
+  // twinkle rates are whole cycles per loop of the video, so it loops without a seam
+  float f = 0.5 + aPh * 1.9;
+  if (uLoop > 0.0) f = max(1.0, floor(f * uLoop / 6.2831853 + 0.5)) * 6.2831853 / uLoop;
+  vCol = aCol * (1.0 + uTw * 0.35 * sin(uTime * f + aPh * 50.0));
 }`;
 const STAR_FS = /* glsl */`
 varying vec3 vCol;
@@ -223,14 +240,14 @@ uniform float uMarkR;
 uniform float uMarkA;
 uniform float uPingR;
 uniform float uPingA;
-uniform float uTime;
+uniform float uDash;
 varying vec3 vBody;
 void main() {
   vec3 b = normalize(vBody);
   float ang = acos(clamp(-b.y, -1.0, 1.0));
   float fw = fwidth(ang) * 1.2;
   float ring = 1.0 - smoothstep(0.0012, 0.0012 + fw, abs(ang - uMarkR));
-  float az = atan(b.z, b.x) * (36.0 / 6.283185307) + uTime * 0.6;
+  float az = atan(b.z, b.x) * (36.0 / 6.283185307) + uDash;
   float fa = fwidth(az);
   float dash = smoothstep(0.25 - fa, 0.25 + fa, abs(fract(az) - 0.5));
   float ping = (1.0 - smoothstep(0.0, 0.006 + fw, abs(ang - uPingR))) * uPingA;
@@ -293,16 +310,25 @@ function glowTexture(THREE) {
 function mount(el, THREE) {
   const nodes = [];
   const cleanups = [];
-  // `canvas` is whatever fills the figure's slot: the live WebGL canvas, or the poster (a 2D snapshot
-  // of the last frame, empty before the first one) while there is no live context; see build() and
-  // release(). `live`: the renderer's canvas is in the slot and may draw.
+  // With a pre-rendered video (assets/fx/fx-video.js) the video is the still: no poster canvas, and the
+  // renderer is only made when the visitor touches the card (wake). `revealed`: its canvas is shown.
+  const VID = !CAP && !!(window.FXVideo && window.FXVideo.has(el));
+  const video = VID ? window.FXVideo.video(el) : null;
+  let wantLive = !VID, warm = false, revealed = false;
+  // what the visitor did before the live scene was shown (applied on top of the video's frame)
+  let preYaw = 0, prePitch = 0, preInput = false, preZoom = null;
+  // `canvas` is whatever fills the figure's slot: the live WebGL canvas, or (without a video) the poster,
+  // a 2D snapshot of the last frame while there is no live context; see build() and release().
+  // `live`: the renderer's canvas is in the card and may draw.
   let renderer = null, canvas = null, poster = null, disposed = false, live = false;
+  let follow = 0, followVfc = false;
   el.__moon3dDispose = () => {
     disposed = true;
     cleanups.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
     nodes.forEach((n) => n.remove());
     if (canvas) canvas.remove();
     if (renderer) { try { renderer.dispose(); renderer.forceContextLoss(); } catch (_) { /* ignore */ } }
+    if (VID) el.style.cursor = '';
   };
   const on = (t, type, fn, opt) => { t.addEventListener(type, fn, opt); cleanups.push(() => t.removeEventListener(type, fn, opt)); };
 
@@ -324,7 +350,7 @@ function mount(el, THREE) {
   const SKY = 'border-radius:inherit;background:' +
     `radial-gradient(38% 30% at 14% 16%, ${srgb(accent, 1, 0.08)}, transparent 72%),` +
     `radial-gradient(120% 95% at 50% 48%, ${srgb(bgC, 1.25, 1)} 0%, ${srgb(bgC, 1, 1)} 42%, ${srgb(bgC, 0.42, 1)} 100%)`;
-  function makeCanvas() {               // made off the page; build() swaps it in for the poster
+  function makeCanvas() {               // made off the page; build() puts it in the card
     const cv = document.createElement('canvas');
     cv.tabIndex = 0;
     cv.setAttribute('role', 'img');
@@ -333,12 +359,15 @@ function mount(el, THREE) {
     bindCanvas(cv);
     return cv;
   }
-  // first in the figure, under the hint, label and buttons: the sky gradient until the first frame
-  poster = document.createElement('canvas');
-  poster.setAttribute('role', 'img');
-  poster.setAttribute('aria-label', LABEL);
-  poster.style.cssText = SKY;
-  el.appendChild(poster); canvas = poster;
+  if (!VID && !CAP) {
+    // first in the figure, under the hint, label and buttons: the sky gradient until the first frame
+    poster = document.createElement('canvas');
+    poster.setAttribute('role', 'img');
+    poster.setAttribute('aria-label', LABEL);
+    poster.style.cssText = SKY;
+    el.appendChild(poster); canvas = poster;
+  }
+  if (VID) el.style.cursor = 'grab';    // the video can be dragged too: the drag carries into the live scene
 
   const hint = document.createElement('div');
   hint.className = 'fx-hint';
@@ -346,10 +375,13 @@ function mount(el, THREE) {
   hint.style.transition = 'opacity .6s';
   el.appendChild(hint); nodes.push(hint);
 
-  // site label: a leader line from the dome to a small pill, outside the disc when it fits
+  // site label: a leader line from the dome to a small pill, outside the disc when it fits. Live HTML
+  // over the video too (kept out of the render, so it stays crisp at any card size); over the video it
+  // follows the video's frame (followTag()).
   const tag = document.createElement('div');
   tag.setAttribute('aria-hidden', 'true');
   tag.style.cssText = 'position:absolute;inset:0;z-index:2;pointer-events:none;opacity:0;transition:opacity .4s';
+  if (CAP) tag.setAttribute('data-cap-hide', '');
   const lead = document.createElement('div');
   lead.style.cssText = 'position:absolute;left:0;top:0;height:1px;background:var(--fx-accent);opacity:.85;transform-origin:0 50%;will-change:transform';
   const dot = document.createElement('div');
@@ -384,6 +416,13 @@ function mount(el, THREE) {
   credit.style.cssText = 'margin-left:auto;pointer-events:auto;font-size:11px;color:var(--fx-muted);opacity:.8;text-decoration:none;text-shadow:0 1px 6px rgba(0,0,0,.8)';
   ui.append(flyBtn, credit);
   el.appendChild(ui); nodes.push(ui);
+  let flyShown = false;
+  function setFly(z) {                  // the button says what a press will do
+    if (z === flyShown) return;
+    flyShown = z;
+    flyBtn.textContent = z ? 'Whole Moon' : 'Fly to the habitat';
+    flyBtn.setAttribute('aria-pressed', z ? 'true' : 'false');
+  }
 
   /* Renderer (made by build(), again each time the card comes back near the screen) */
   let shaderFailed = false;
@@ -426,7 +465,7 @@ function mount(el, THREE) {
   sg.setAttribute('aCol', new THREE.BufferAttribute(sc, 3));
   sg.setAttribute('aPh', new THREE.BufferAttribute(sph, 1));
   const starMat = new THREE.ShaderMaterial({
-    uniforms: { uPx: { value: 1 }, uTime: { value: 0 }, uTw: { value: 1 } },
+    uniforms: { uPx: { value: 1 }, uTime: { value: 0 }, uTw: { value: 1 }, uLoop: { value: 0 } },
     vertexShader: STAR_VS, fragmentShader: STAR_FS,
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
   });
@@ -464,7 +503,7 @@ function mount(el, THREE) {
   /* Lights for the dome and printer (the regolith shades itself) */
   const sun = new THREE.DirectionalLight(0xfff6ea, SUN_I * Math.PI);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.mapSize.setScalar(CAP ? 2048 : 1024);
   Object.assign(sun.shadow.camera, { left: -0.32, right: 0.32, top: 0.32, bottom: -0.32, near: 0.6, far: 2.6 });
   sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.bias = -0.0004;
@@ -484,7 +523,7 @@ function mount(el, THREE) {
   shadowCap.renderOrder = 1;
   moonGroup.add(shadowCap);
 
-  const markU = { uCol: { value: accent.clone() }, uMarkR: { value: 0.15 }, uMarkA: { value: 0.75 }, uPingR: { value: 0 }, uPingA: { value: 0 }, uTime: { value: 0 } };
+  const markU = { uCol: { value: accent.clone() }, uMarkR: { value: 0.15 }, uMarkA: { value: 0.75 }, uPingR: { value: 0 }, uPingA: { value: 0 }, uDash: { value: 0 } };
   const marker = new THREE.Mesh(new THREE.SphereGeometry(1.0016, 128, 10, 0, TAU, Math.PI - 0.38, 0.38), new THREE.ShaderMaterial({
     uniforms: markU, vertexShader: BODY_VS, fragmentShader: MARK_FS,
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
@@ -558,49 +597,83 @@ function mount(el, THREE) {
   beacon.position.set(0, APEX + 0.006, 0);
 
   /* State */
-  let W = 0, H = 0, Rpx = 100, camD = 4.8;
-  let yaw = YAW0, pitch = PITCH0, yawVel = OMEGA0, pitchVel = 0;
+  let W = 0, H = 0, rW = 0, rH = 0, Rpx = 100, camD = 4.8;
+  let yaw = YAW0, pitch = PITCH0, yawVel = OMEGA0, pitchVel = 0, coast = 0;
   let zoomOn = false, zoomLin = 0, zoomT = 0, zoomElev = 0.5;
   let reduced = REDUCED.matches;
   let clock = 0, lastInput = -99, fade = 0, ready = false;
   let prog = reduced ? NL : 0, phase = reduced ? 'done' : 'print', phaseT = 0, doneAt = -99, domeFade = 1;
   let onScreen = false, raf = 0, last = 0, pending = 0;
   let dragging = false, pid = -1, lx = 0, ly = 0, lt = 0, vx = 0, vy = 0, moved = 0, lastMoveT = 0, dragType = 'mouse';
-  let focusKbd = false, flip = null;
+  let focusKbd = false;
 
   const v3 = new THREE.Vector3(), v3b = new THREE.Vector3(), siteW = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
   const camPos = new THREE.Vector3(), camTgt = new THREE.Vector3(), camUp = new THREE.Vector3();
   const home = new THREE.Vector3(), closeP = new THREE.Vector3(), closeT = new THREE.Vector3(), back = new THREE.Vector3();
   const Y = new THREE.Vector3(0, 1, 0), Zp = new THREE.Vector3(0, 0, 1);
 
+  /* Adaptive quality: once the live scene shows, if frames come slower than ~45 fps (median over about
+     a second), lower the pixel ratio a step at a time; at 1× also drop the close-up's procedural craters
+     and halve the shadow map. Same context throughout. If a step did not help (not limited by the GPU,
+     or the screen runs at 30 Hz to save power), it stops there rather than blur the figure for nothing. */
+  const QDPR = [2, 1.5, 1.25, 1, 0.8];
+  let qLevel = 0, qDpr = 2, qLow = false, qPrev = 0, qHold = 0, qMed = 0, qDone = false;
+  const qTimes = [];
+  function qReset() { qTimes.length = 0; qPrev = 0; qHold = 30; }
+  function qualityTick(now) {
+    if (qDone || qLevel >= QDPR.length - 1 || !renderer) return;
+    if (qPrev && now - qPrev < 250) { if (qHold > 0) qHold--; else qTimes.push(now - qPrev); }
+    qPrev = now;
+    if (qTimes.length < 60) return;
+    const s = qTimes.slice().sort((a, b) => a - b), med = s[s.length >> 1];
+    qTimes.length = 0;
+    if (med <= 22) return;
+    if (qMed && med > qMed * 0.9) { qDone = true; return; }
+    qMed = med;
+    const cur = renderer.getPixelRatio();
+    while (qLevel < QDPR.length - 1) { qLevel++; if (QDPR[qLevel] < cur - 0.01 || qLevel >= 3) break; }
+    qDpr = QDPR[qLevel];
+    if (qLevel >= 3 && !qLow) {
+      qLow = true;
+      sun.shadow.mapSize.setScalar(512);
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    }
+    layout();
+    qHold = 30;
+  }
+
   /* Layout */
   function layout() {
     const w = el.clientWidth, h = el.clientHeight;
-    if (!w || !h || !renderer) return false;
-    const small = Math.min(w, window.innerWidth || w) < 640;
-    const dpr = Math.min(window.devicePixelRatio || 1, small ? 1.5 : 2);
-    const changed = w !== W || h !== H || renderer.getPixelRatio() !== dpr;
+    if (!w || !h) return false;
     W = w; H = h;
+    camera.aspect = W / H;
+    // globe radius ≈ 0.4 × height (less if the card is narrow; not over a video, which is framed so)
+    const fitK = 0.8 * Math.min(1, (W / H) / 1.2) * (!VID && !CAP && W < 420 ? 0.92 : 1);
+    const t = Math.tan((FOV0 * Math.PI) / 360);
+    camD = Math.sqrt(1 + 1 / ((fitK * t) * (fitK * t)));
+    Rpx = (fitK * H) / 2;
+    if (!renderer) return false;
+    // phones get at most 1.5× (over a video judged by the screen, not the card: a laptop's card is
+    // under 640 px but should be as sharp as the video; adaptive quality steps down if it can't keep up)
+    const small = (VID ? (window.innerWidth || w) : Math.min(w, window.innerWidth || w)) < 640;
+    const dpr = CAP ? (CAP.dpr || 2) : Math.min(window.devicePixelRatio || 1, small ? 1.5 : 2, qDpr);
+    const changed = w !== rW || h !== rH || renderer.getPixelRatio() !== dpr;
     if (changed) {
+      rW = w; rH = h;
       renderer.setPixelRatio(dpr);
       renderer.setSize(W, H, false);
       starMat.uniforms.uPx.value = dpr;
     }
-    camera.aspect = W / H;
-    // globe radius ≈ 0.4 × height (less if the card is narrow)
-    const fitK = 0.8 * Math.min(1, (W / H) / 1.2) * (W < 420 ? 0.92 : 1);
-    const t = Math.tan((FOV0 * Math.PI) / 360);
-    camD = Math.sqrt(1 + 1 / ((fitK * t) * (fitK * t)));
-    Rpx = (fitK * H) / 2;
     return changed;
   }
 
-  /* Dome animation */
-  function stepDome(dt, visible) {
-    if (reduced) { prog = NL; phase = 'done'; domeFade = 1; return; }
+  /* Dome animation (`force`: the attract loop, which prints whatever the view) */
+  function stepDome(dt, visible, force) {
+    if (reduced && !force) { prog = NL; phase = 'done'; domeFade = 1; return; }
     phaseT += dt;
     if (phase === 'print') {
-      if (!visible || !ready || fade < 0.6) return;
+      if (!force && (!visible || !ready || fade < 0.6)) return;
       const before = prog;
       prog = Math.min(NL, prog + dt * RATE * (prog < 1 ? 0.8 : 1));
       for (let k = Math.floor(before); k < Math.floor(prog); k++) layers[k].at = clock;
@@ -611,6 +684,74 @@ function mount(el, THREE) {
       domeFade = 1 - smooth(0, 0.9, phaseT);
       if (phaseT > 1) { phase = 'print'; phaseT = 0; prog = 0; domeFade = 1; layers.forEach((L) => { L.at = -9; }); }
     }
+  }
+  function domeReset() {
+    phase = 'print'; prog = 0; phaseT = 0; domeFade = 1; doneAt = -99;
+    layers.forEach((L) => { L.at = -9; });
+  }
+
+  /* Attract loop. A pure function of the loop frame (zoom and turn from tables) plus the dome's own
+     state machine, so the live scene can replay it to any frame of the video. The loop is exactly one
+     print cycle long, and the star twinkle, marker dashes and beacon run whole cycles per loop. */
+  const inF = Math.round(DEMO_IN * 60), outF = Math.round(DEMO_OUT * 60);
+  let demoP = 0, demoC = 0, posterF = 0, yawD = 0, loopT = 0, dashV = 0.6, beaconP = 1.7;
+  let demoZoom = null, demoYaw = null;
+  {
+    const dt = 1 / 60;
+    clock = 0; domeReset();
+    let n = 0, left = false;
+    for (; n < 6000; n++) { clock += dt; stepDome(dt, true, true); if (phase !== 'print') left = true; else if (left) break; }
+    demoP = n + 1;                      // after demoP steps the dome is back at the start of a print
+    clock = 0; domeReset();
+    if (reduced) { prog = NL; phase = 'done'; }
+    loopT = demoP / 60;
+    demoZoom = new Float32Array(demoP); demoYaw = new Float64Array(demoP);
+    const w = new Float64Array(demoP);
+    let z = 0, sum = 0;
+    for (let c = 0; c < demoP; c++) {
+      if (c > 0) z = clamp(z + ((c >= inF && c < outF) ? 1 : -1) * dt / 1.7, 0, 1);
+      demoZoom[c] = z;
+      w[c] = 1 + (DEMO_ORBIT - 1) * ease(z);
+      sum += w[c];
+    }
+    const K = TAU / sum;                // one full turn per loop
+    for (let c = 1; c < demoP; c++) demoYaw[c] = demoYaw[c - 1] + w[c] * K;
+    posterF = Math.round(DEMO_POSTER * 60) % demoP;
+    yawD = YAW0 - demoYaw[posterF];     // the poster shows the Moon's usual face
+    dashV = Math.max(1, Math.round(0.6 * loopT)) / loopT;
+    beaconP = loopT / Math.max(1, Math.round(loopT / 1.7));
+    starMat.uniforms.uLoop.value = loopT;
+  }
+  function demoPose(c) {
+    const pc = (c + demoP - 1) % demoP;
+    zoomOn = c >= inF && c < outF;
+    zoomLin = demoZoom[c]; zoomT = ease(zoomLin);
+    yaw = yawD + demoYaw[c];
+    let d = demoYaw[c] - demoYaw[pc];
+    if (d < 0) d += TAU;
+    yawVel = d * 60;
+    pitch = PITCH0; pitchVel = 0; zoomElev = 0.5; fade = 1;
+  }
+  function demoStep() {
+    demoC = (demoC + 1) % demoP;
+    clock += 1 / 60;
+    stepDome(1 / 60, true, true);
+    demoPose(demoC);
+  }
+  // the capture's start: one frame before the video's first (capture.mjs steps the clock, then shoots)
+  function demoBegin() {
+    clock = 0; domeReset(); demoC = 0; demoPose(0);
+    const n = (posterF - 1 + demoP) % demoP;
+    for (let i = 0; i < n; i++) demoStep();
+    lastInput = -99;
+  }
+  const videoFrame = (t) => Math.round(Math.max(0, t) * 60) % demoP;
+  // the state on the video's frame at time t: replay the capture to it
+  function syncToVideo() {
+    const n = videoFrame(window.FXVideo.time(el));
+    demoBegin();
+    for (let i = 0; i <= n; i++) demoStep();
+    if (reduced) { prog = NL; phase = 'done'; domeFade = 1; yawVel = 0; }
   }
 
   function applyDome(lit, facing) {
@@ -666,7 +807,7 @@ function mount(el, THREE) {
     }
     beacon.visible = !printing && domeFade > 0.5 && facing > 0.04;
     if (beacon.visible) {
-      const ph = reduced ? 0.3 : (clock % 1.7);
+      const ph = reduced ? 0.3 : (clock % beaconP);
       const pulse = 0.25 + 0.75 * Math.exp(-ph / 0.22);
       const zs = (0.004 + 0.006 * pulse) * (1 + zoomT * 1.4);
       beacon.scale.set(zs, zs, 1);
@@ -707,12 +848,15 @@ function mount(el, THREE) {
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
   }
+  // does the site face us?
+  function facingNow() { v3.copy(camera.position).sub(siteW).normalize(); return siteW.dot(v3); }
 
-  function render(warm) {               // warm: build()'s off-page first draw
-    if (disposed || !W || !renderer || !(live || warm)) return;
+  function render(force) {              // force: build()'s off-page first draw, or before a reveal
+    if (disposed || !W || !renderer || !(live || force)) return;
+    if (VID && !revealed && !force) return;
     placeCamera();
     moonU.uRot.value.setFromMatrix4(moonGroup.matrixWorld);
-    moonU.uDetail.value = zoomT;
+    moonU.uDetail.value = qLow ? 0 : zoomT;
     moonU.uNScale.value = 0.8 + 0.2 * zoomT;
     moonU.uFade.value = fade;
     moonMat.transparent = fade < 1;
@@ -731,11 +875,9 @@ function mount(el, THREE) {
     haloU.uA.value = 0.55 * fade * (1 - zoomT);
     starMat.uniforms.uTime.value = clock;
     starMat.uniforms.uTw.value = reduced ? 0 : 1;
-    markU.uTime.value = reduced ? 0 : clock;
+    markU.uDash.value = reduced ? 0 : (clock * dashV) % 1;
     markU.uMarkA.value = 0.7 * fade * (1 - 0.45 * zoomT) * domeFade;
-    // does the site face us?
-    v3.copy(camera.position).sub(siteW).normalize();
-    const facing = siteW.dot(v3);
+    const facing = facingNow();
     site.visible = facing > -0.35 && fade > 0.4;
     marker.visible = fade > 0.4;
     applyDome(lit, facing);
@@ -748,7 +890,7 @@ function mount(el, THREE) {
     v3b.set(0, zoomT > 0.5 ? DOME_H * 1.05 : APEX * 0.6, 0);
     site.localToWorld(v3b);
     v3b.project(camera);
-    const show = ready && fade > 0.5 && facing > 0.12 && v3b.z < 1;
+    const show = (VID && !revealed ? true : ready && fade > 0.5) && facing > 0.12 && v3b.z < 1;
     tag.style.opacity = show ? '1' : '0';
     if (!show) return;
     if (!tagW) { tagW = tagTx.offsetWidth; tagH = tagTx.offsetHeight; }
@@ -780,14 +922,46 @@ function mount(el, THREE) {
     tagTx.style.transform = `translate(${bx.toFixed(1)}px,${(ty - tagH / 2).toFixed(1)}px)`;
   }
 
+  /* Over the video: the label (and the fly button's wording) follow the video's frame. The site sits on
+     the Moon's axis, so the label only moves while the camera flies; one cheap update per video frame. */
+  function placeFromVideo(t) {
+    if (!VID || revealed || disposed || !W) return;
+    const c = (posterF + videoFrame(t)) % demoP;
+    demoPose(c);
+    placeCamera();
+    placeTag(facingNow());
+    if (preZoom === null) setFly(zoomOn);
+  }
+  function followTag(now, meta) {
+    follow = 0;
+    placeFromVideo(meta && isFinite(meta.mediaTime) ? meta.mediaTime : window.FXVideo.time(el));
+    armFollow();
+  }
+  function armFollow() {
+    if (follow || !VID || revealed || disposed || !onScreen || document.hidden || video.paused) return;
+    followVfc = typeof video.requestVideoFrameCallback === 'function';
+    follow = followVfc ? video.requestVideoFrameCallback(followTag) : requestAnimationFrame(followTag);
+  }
+  function stopFollow() {
+    if (!follow) return;
+    if (followVfc) video.cancelVideoFrameCallback(follow); else cancelAnimationFrame(follow);
+    follow = 0;
+  }
+  if (VID) {
+    const once = () => { placeFromVideo(window.FXVideo.time(el)); armFollow(); };
+    ['play', 'playing', 'pause', 'seeked', 'loadeddata'].forEach((type) => on(video, type, once));
+  }
+
   /* Loop */
+  let capT0 = null, capN = 0;
   function step(dt) {
     clock += dt;
     if (ready) fade = reduced ? 1 : Math.min(1, fade + dt / 0.9);
     if (!dragging) {
       if (!reduced) {
         const target = OMEGA0 * (1 - 0.6 * zoomT);
-        yawVel += (target - yawVel) * (1 - Math.exp(-dt / 1.1));
+        if (coast > 0) coast -= dt;       // just after the video: keep its pace through the cross-fade
+        else yawVel += (target - yawVel) * (1 - Math.exp(-dt / 1.1));
         yaw += yawVel * dt;
         pitch += pitchVel * dt;
         pitchVel *= Math.exp(-dt / 0.3);
@@ -804,18 +978,24 @@ function mount(el, THREE) {
   }
   function frame(now) {
     raf = 0;
-    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
-    last = now;
-    step(dt);
+    if (CAP) {
+      // the attract loop on the capture's virtual clock: exactly one loop frame per 1/60 s
+      if (capT0 !== null) { const n = Math.round((now - capT0) * 0.06); while (capN < n) { demoStep(); capN++; } }
+    } else {
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      step(dt);
+      qualityTick(now);
+    }
     render();
     sync();
   }
   const animating = () => !reduced || zoomLin !== (zoomOn ? 1 : 0) || (ready && fade < 1);
-  function shouldRun() { return onScreen && !document.hidden && !disposed && live && W > 0 && animating(); }
+  function shouldRun() { return onScreen && !document.hidden && !disposed && live && W > 0 && (!VID || revealed) && animating(); }
   function sync() {
     if (disposed) return;
     if (shouldRun()) {
-      if (!raf) { if (!last || performance.now() - last > 100) last = performance.now(); raf = requestAnimationFrame(frame); }
+      if (!raf) { if (!last || performance.now() - last > 100) { last = performance.now(); qPrev = 0; } raf = requestAnimationFrame(frame); }
     } else if (raf) { cancelAnimationFrame(raf); raf = 0; }
   }
   function requestRender() {
@@ -824,24 +1004,29 @@ function mount(el, THREE) {
   }
   const kick = () => { sync(); if (!raf) requestRender(); };
 
-  /* Input. Each WebGL canvas gets its own listeners; they go with it when it is released. */
+  /* Input. Drags are taken on the card, so one that starts on the video carries on once the live scene
+     shows; keys go to the WebGL canvas (each canvas gets its own listeners, which go with it). */
   function updateFocus() {
-    if (!canvas) return;
+    if (!canvas || canvas === poster) return;
     canvas.style.outline = focusKbd && document.activeElement === canvas ? `2px solid ${accentCss}` : 'none';
     canvas.style.outlineOffset = '-4px';
   }
-  function bindCanvas(cv) {
-  const on = (t, type, fn) => t.addEventListener(type, fn);
-  on(cv, 'pointerdown', (e) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+  function setCursor(c) {
+    if (VID) el.style.cursor = c;
+    if (canvas && canvas !== poster) canvas.style.cursor = c;
+  }
+  on(el, 'pointerdown', (e) => {
+    if (disposed || dragging || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const tg = e.target;
+    if (VID ? (tg !== el && tg !== canvas) : (!live || tg !== canvas)) return;
     focusKbd = false; updateFocus();
     dragging = true; pid = e.pointerId; dragType = e.pointerType;
-    try { canvas.setPointerCapture(pid); } catch (_) { /* ignore */ }
+    try { el.setPointerCapture(pid); } catch (_) { /* ignore */ }
     lx = e.clientX; ly = e.clientY; lt = lastMoveT = e.timeStamp; vx = vy = 0; moved = 0;
-    canvas.style.cursor = 'grabbing';
+    setCursor('grabbing');
     lastInput = clock;
   });
-  on(cv, 'pointermove', (e) => {
+  on(el, 'pointermove', (e) => {
     if (!dragging || e.pointerId !== pid) return;
     const dx = e.clientX - lx, dy = e.clientY - ly, dts = Math.max(1, e.timeStamp - lt) / 1000;
     lx = e.clientX; ly = e.clientY; lt = e.timeStamp;
@@ -849,14 +1034,16 @@ function mount(el, THREE) {
     const dyaw = dx * (zoomT > 0.5 ? 1 / (W * 0.55) : 1 / (Rpx * 0.95));
     yaw += dyaw;
     vx += (dyaw / dts - vx) * 0.4;
+    let dp = 0;
     if (dragType !== 'touch') { // on touch, vertical moves scroll the page
       if (zoomOn) zoomElev = clamp(zoomElev + dy / (H * 0.9), 0.18, 1.25);
       else {
-        const dp = dy / (Rpx * 0.95);
+        dp = dy / (Rpx * 0.95);
         pitch = clamp(pitch + dp, PITCH_MIN, PITCH_MAX);
         vy += (dp / dts - vy) * 0.4;
       }
     }
+    if (VID && !revealed) { preYaw += dyaw; prePitch += dp; preInput = true; }
     moved += Math.abs(dx) + Math.abs(dy); lastMoveT = e.timeStamp; lastInput = clock;
     if (moved > 8 && hint.style.opacity !== '0') hint.style.opacity = '0';
     if (!raf) requestRender();
@@ -864,61 +1051,78 @@ function mount(el, THREE) {
   const endDrag = (e) => {
     if (!dragging || e.pointerId !== pid) return;
     dragging = false; pid = -1;
-    canvas.style.cursor = 'grab';
+    setCursor('grab');
     const stale = e.timeStamp - lastMoveT > 90;
     yawVel = reduced || stale ? 0 : clamp(vx, -6, 6);
     pitchVel = reduced || stale || zoomOn ? 0 : clamp(vy, -3, 3);
+    coast = 0;
     lastInput = clock;
     kick();
   };
-  on(cv, 'pointerup', endDrag);
-  on(cv, 'pointercancel', endDrag);
-  on(cv, 'keydown', (e) => {
-    const k = e.key;
-    if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'ArrowUp' && k !== 'ArrowDown') return;
-    e.preventDefault();
-    focusKbd = true; updateFocus();
-    lastInput = clock;
-    if (k === 'ArrowLeft' || k === 'ArrowRight') {
-      const dir = k === 'ArrowRight' ? 1 : -1;
-      if (reduced) yaw += dir * 0.16; else yawVel = clamp(yawVel + dir * 0.9, -6, 6);
-    } else {
-      const dir = k === 'ArrowDown' ? 1 : -1;
-      if (zoomOn) zoomElev = clamp(zoomElev + dir * 0.1, 0.18, 1.25);
-      else if (reduced) pitch = clamp(pitch + dir * 0.12, PITCH_MIN, PITCH_MAX);
-      else pitchVel = clamp(pitchVel + dir * 1.2, -3, 3);
-    }
-    if (hint.style.opacity !== '0') hint.style.opacity = '0';
-    kick();
-  });
-  on(cv, 'keyup', (e) => { if (e.key === 'Tab') { focusKbd = true; updateFocus(); } });
-  on(cv, 'blur', () => { focusKbd = false; updateFocus(); });
-  // a canvas we released ourselves (no longer in the slot) is ignored here; never the 2D Moon for it
-  on(cv, 'webglcontextlost', (e) => { e.preventDefault(); if (cv === canvas && raf) { cancelAnimationFrame(raf); raf = 0; } });
-  on(cv, 'webglcontextrestored', () => { if (cv === canvas) kick(); });
+  on(el, 'pointerup', endDrag);
+  on(el, 'pointercancel', endDrag);
+  function bindCanvas(cv) {
+    const on = (t, type, fn) => t.addEventListener(type, fn);
+    on(cv, 'keydown', (e) => {
+      const k = e.key;
+      if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'ArrowUp' && k !== 'ArrowDown') return;
+      e.preventDefault();
+      focusKbd = true; updateFocus();
+      lastInput = clock; coast = 0;
+      if (k === 'ArrowLeft' || k === 'ArrowRight') {
+        const dir = k === 'ArrowRight' ? 1 : -1;
+        if (reduced) yaw += dir * 0.16; else yawVel = clamp(yawVel + dir * 0.9, -6, 6);
+      } else {
+        const dir = k === 'ArrowDown' ? 1 : -1;
+        if (zoomOn) zoomElev = clamp(zoomElev + dir * 0.1, 0.18, 1.25);
+        else if (reduced) pitch = clamp(pitch + dir * 0.12, PITCH_MIN, PITCH_MAX);
+        else pitchVel = clamp(pitchVel + dir * 1.2, -3, 3);
+      }
+      if (hint.style.opacity !== '0') hint.style.opacity = '0';
+      kick();
+    });
+    on(cv, 'keyup', (e) => { if (e.key === 'Tab') { focusKbd = true; updateFocus(); } });
+    on(cv, 'blur', () => { focusKbd = false; updateFocus(); });
+    // a canvas we released ourselves (no longer in the card) is ignored here
+    on(cv, 'webglcontextlost', (e) => {
+      e.preventDefault();
+      if (cv !== canvas) return;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (VID) setTimeout(release, 0);  // back to the video until the next touch
+    });
+    on(cv, 'webglcontextrestored', () => { if (cv === canvas) kick(); });
   }
   on(flyBtn, 'click', () => {
-    zoomOn = !zoomOn;
-    flyBtn.textContent = zoomOn ? 'Whole Moon' : 'Fly to the habitat';
-    flyBtn.setAttribute('aria-pressed', zoomOn ? 'true' : 'false');
-    if (zoomOn) zoomElev = 0.5;
     hint.style.opacity = '0';
-    lastInput = clock;
+    if (VID && !revealed) {             // not live yet: remember it, and say what will happen
+      preZoom = !flyShown; preInput = true;
+      setFly(preZoom);
+      return;
+    }
+    zoomOn = !zoomOn;
+    setFly(zoomOn);
+    if (zoomOn) zoomElev = 0.5;
+    lastInput = clock; coast = 0;
     kick();
   });
 
   /* Lifecycle */
-  const ro = new ResizeObserver(() => { layout(); tagW = 0; if (W) requestRender(); });
+  const ro = new ResizeObserver(() => {
+    layout(); tagW = 0;
+    if (VID && !revealed) placeFromVideo(window.FXVideo.time(el));
+    else if (W) requestRender();
+  });
   ro.observe(el);
   cleanups.push(() => ro.disconnect());
   const io = new IntersectionObserver((entries) => {
     for (const en of entries) onScreen = en.isIntersecting;
     sync();
     if (onScreen) requestRender();
+    if (onScreen) armFollow(); else stopFollow();
   }, { rootMargin: '60px 0px' });
   io.observe(el);
   cleanups.push(() => io.disconnect());
-  on(document, 'visibilitychange', sync);
+  on(document, 'visibilitychange', () => { sync(); if (document.hidden) stopFollow(); else armFollow(); });
   const onRM = () => {
     reduced = REDUCED.matches;
     if (reduced) { yawVel = 0; pitchVel = 0; fade = ready ? 1 : 0; zoomLin = zoomOn ? 1 : 0; }
@@ -926,11 +1130,33 @@ function mount(el, THREE) {
     kick();
   };
   if (REDUCED.addEventListener) { REDUCED.addEventListener('change', onRM); cleanups.push(() => REDUCED.removeEventListener('change', onRM)); }
-  cleanups.push(() => { if (raf) cancelAnimationFrame(raf); if (pending) cancelAnimationFrame(pending); });
+  cleanups.push(() => { if (raf) cancelAnimationFrame(raf); if (pending) cancelAnimationFrame(pending); stopFollow(); });
+
+  /* Showing the live scene over the video */
+  function reveal() {
+    if (!VID || revealed || !live || !ready || disposed) return;
+    revealed = true;
+    stopFollow();
+    syncToVideo();                      // the frame the video is showing now
+    if (preInput) {                     // plus what the visitor did meanwhile
+      yaw += preYaw; pitch = clamp(pitch + prePitch, PITCH_MIN, PITCH_MAX);
+      if (preZoom !== null) { zoomOn = preZoom; if (zoomOn) zoomElev = 0.5; }
+      lastInput = clock;
+      if (dragging) yawVel = 0;
+    } else coast = 0.6;
+    preYaw = prePitch = 0; preInput = false; preZoom = null;
+    setFly(zoomOn);
+    qReset();
+    last = performance.now();
+    render(true);
+    window.FXVideo.reveal(el, canvas);
+    kick();
+  }
 
   // Phones cap live WebGL contexts and drop the oldest, so the context is given back while the card
-  // is more than ~2 viewports away and made again within ~1. All figure state lives here and is
-  // kept; a 2D snapshot of the last frame (same CSS, same slot) stands in for the canvas meanwhile.
+  // is more than ~2 viewports away and made again within ~1 (over a video: only once touched again).
+  // All figure state lives here and is kept; without a video a 2D snapshot of the last frame (same
+  // CSS, same slot) stands in for the canvas meanwhile.
   function freeGPU() {
     const all = new Set();
     scene.traverse((o) => {
@@ -949,23 +1175,33 @@ function mount(el, THREE) {
   function release() {
     if (disposed) return;
     gen++;                              // also cancels a build() that is queued or still running
+    if (VID && (wantLive || warm || revealed)) {
+      // back to the video until the next touch
+      revealed = false; wantLive = false; warm = false;
+      preYaw = prePitch = 0; preInput = false; preZoom = null;
+      window.FXVideo.unreveal(el);      // also lets a later hover warm it up again
+      placeFromVideo(window.FXVideo.time(el));
+      armFollow();
+    }
     if (!renderer) return;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     if (pending) { cancelAnimationFrame(pending); pending = 0; }
     const r = renderer, cv = r.domElement;
     if (live) {
-      if (W && !r.getContext().isContextLost()) {
-        render();                       // draw now: the drawing buffer can only be read in this task
-        if (disposed) return;
-        poster.width = cv.width; poster.height = cv.height;
-        poster.getContext('2d').drawImage(cv, 0, 0);
-      }
-      cv.replaceWith(poster); canvas = poster;
-    }
+      if (poster) {
+        if (W && !r.getContext().isContextLost()) {
+          render();                     // draw now: the drawing buffer can only be read in this task
+          if (disposed) return;
+          poster.width = cv.width; poster.height = cv.height;
+          poster.getContext('2d').drawImage(cv, 0, 0);
+        }
+        cv.replaceWith(poster); canvas = poster;
+      } else { cv.remove(); canvas = null; }
+    } else if (cv.isConnected) cv.remove();
     live = false; dragging = false; pid = -1;
     freeGPU();
     try { r.dispose(); r.forceContextLoss(); } catch (_) { /* ignore */ }
-    renderer = null; W = H = 0;
+    renderer = null; rW = rH = 0;
   }
   // Upload the textures that are not on the GPU yet, one per task.
   async function uploadTextures(stale) {
@@ -979,9 +1215,15 @@ function mount(el, THREE) {
     }
     return true;
   }
+  // everything that can show, so the programs for all of it get compiled up front (render() sets the
+  // site's visibility again each frame; the Moon shows once its textures are in)
+  function showAll() {
+    moon.visible = site.visible = marker.visible = true;
+    site.traverse((o) => { o.visible = true; });
+  }
   // Make the renderer and get everything onto the GPU in short tasks, in this figure's turn with the
-  // shared scheduler (fx-sched.js), then swap the canvas in with its first frame. Used for the first
-  // setup and after every release().
+  // shared scheduler (fx-sched.js), then put the canvas in with its first frame (over a video: hidden
+  // until reveal()). Used for the first setup and after every release().
   async function build() {
     if (disposed || live || (building && building === gen)) return;
     const my = building = ++gen;
@@ -990,11 +1232,13 @@ function mount(el, THREE) {
     try {
       if (stale()) return;
       createRenderer();
-      aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      aniso = Math.min(CAP ? 16 : 8, renderer.capabilities.getMaxAnisotropy());
       uploaded.clear();
       layout();
+      if (VID) syncToVideo();           // compile and warm up for what the video shows
       await yieldToMain(); if (stale()) return;
-      await renderer.compileAsync(scene, camera);   // compile and link without blocking, where the driver allows
+      showAll();
+      try { await renderer.compileAsync(scene, camera); } finally { moon.visible = ready; }   // compile and link without blocking, where the driver allows
       if (stale()) return;
       await yieldToMain(); if (stale()) return;
       if (!await uploadTextures(stale)) return;
@@ -1002,11 +1246,16 @@ function mount(el, THREE) {
       if (stale()) return;
       await yieldToMain(); if (stale()) return;
       if (!await uploadTextures(stale)) return;     // any that arrived meanwhile
-      const cv = renderer.domElement;   // swap in with the first frame, in one task: no blank card
-      canvas.replaceWith(cv); canvas = cv; live = true;
-      step(0); render();
-      poster.width = poster.height = 0;
+      const cv = renderer.domElement;   // in with the first frame, in one task: no blank card
+      if (VID) { cv.classList.add('fx-live'); video.after(cv); }
+      else if (CAP) el.insertBefore(cv, el.firstChild);
+      else canvas.replaceWith(cv);
+      canvas = cv; live = true;
+      if (!VID) { step(0); render(); }
+      if (poster) poster.width = poster.height = 0;
       kick();
+      if (VID && wantLive) reveal();
+      capCheck();
     } catch (err) {
       if (!stale()) fallback(el, err);  // a real failure (no context, no WebGL2); a cancelled build is not one
     } finally {
@@ -1014,13 +1263,42 @@ function mount(el, THREE) {
       done();
     }
   }
-  const near = new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) build(); }, { rootMargin: '100% 0px' });
+  const near = new IntersectionObserver((es) => {
+    if (es[es.length - 1].isIntersecting && (!VID || wantLive || warm)) build();
+  }, { rootMargin: '100% 0px' });
   const far = new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) release(); }, { rootMargin: '200% 0px' });
   near.observe(el); far.observe(el);
   cleanups.push(() => { near.disconnect(); far.disconnect(); });
 
+  /* Waking the live scene (fx-video.js): a resting mouse or focus warms it up (builds it hidden), a
+     click, tap, drag or key shows it as soon as it has a frame. */
+  if (VID) {
+    window.FXVideo.onWake(el, (kind) => {
+      if (disposed) { window.FXVideo.unreveal(el); return; }
+      if (kind === 'go') {
+        wantLive = true;
+        if (live && ready) reveal(); else build();
+      } else { warm = true; build(); }
+    });
+  }
+
+  /* Capture (tools/capture/): the scene at the loop's start, once every asset is on the GPU */
+  let capDone = false;
+  function capCheck() {
+    if (!CAP || capDone || !live || !ready) return;
+    capDone = true;
+    demoBegin(); demoStep();
+    render();
+    el.dataset.capLive = '1';
+  }
+  if (CAP) {
+    window.__capInfo = { frames: demoP, period: demoP, crossfade: 0, loopSeconds: loopT };
+    window.__capBegin = () => { demoBegin(); capT0 = performance.now(); capN = 0; };
+    demoBegin();
+  }
+
   layout();
-  placeCamera();
+  if (VID) placeFromVideo(window.FXVideo.time(el)); else placeCamera();
 
   /* Textures: decoded off the main thread (ImageBitmap, pre-flipped), uploaded one per task */
   const load = (name, isColor, wrap) => loadTextureBitmap(THREE, TEX + name, { srgb: isColor }).then((t) => {
@@ -1033,7 +1311,7 @@ function mount(el, THREE) {
   ]).then(async ([c, n, cc, cn]) => {
     if (disposed) return;
     moonU.uColor.value = c; moonU.uNormal.value = n; moonU.uCapC.value = cc; moonU.uCapN.value = cn;
-    if (live) {                         // already on screen: upload in this figure's turn, then show the Moon
+    if (live) {                         // already in the card: upload in this figure's turn, then show the Moon
       const my = gen, done = await slot(el);
       try { if (my === gen && live) await uploadTextures(() => my !== gen || disposed); } finally { done(); }
     }                                   // otherwise build() uploads them before its first frame
@@ -1042,9 +1320,11 @@ function mount(el, THREE) {
     ready = true;
     if (reduced) fade = 1;
     kick();
+    if (VID && wantLive && live) reveal();
+    capCheck();
   }).catch((err) => { if (!disposed) fallback(el, err); });
 
-  build();
+  if (!VID) build();
 }
 
 function boot() {

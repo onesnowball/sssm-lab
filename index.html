@@ -15,8 +15,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@600&text=%EC%8B%A0%EB%AA%85%EC%88%98%EA%B5%90%EC%97%B0%EA%B5%AC%EC%8B%A4&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css?v=4">
-<link rel="stylesheet" href="assets/hero3d.css?v=2">
+<link rel="stylesheet" href="assets/style.css?v=5">
+<link rel="stylesheet" href="assets/hero3d.css?v=3">
 <link rel="stylesheet" href="assets/motion.css?v=2">
 <script>(function(){try{var c=document.createElement('canvas');if(c.getContext('webgl2'))document.documentElement.classList.add('webgl');}catch(e){}})();</script>
 <script type="importmap">{"imports":{"three":"./assets/vendor/three/three.module.js","three/addons/":"./assets/vendor/three/addons/"}}</script>
@@ -51,106 +51,26 @@
 
 <!-- ── Hero: a dome being printed on a snowy night in Ulsan ── -->
 <section class="hero" id="top">
-  <svg class="scene" viewBox="0 0 1600 1000" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
-    <defs>
-      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0a1622"/><stop offset=".5" stop-color="#13283b"/><stop offset=".8" stop-color="#22405a"/><stop offset="1" stop-color="#2d4c68"/></linearGradient>
-      <radialGradient id="glow"><stop offset="0" stop-color="#d6e2ee" stop-opacity=".3"/><stop offset=".4" stop-color="#d6e2ee" stop-opacity=".08"/><stop offset="1" stop-color="#d6e2ee" stop-opacity="0"/></radialGradient>
-      <radialGradient id="moon" cx=".64" cy=".36" r=".78"><stop offset="0" stop-color="#fffdf6"/><stop offset=".6" stop-color="#ebe7da"/><stop offset="1" stop-color="#cbc5b5"/></radialGradient>
-      <linearGradient id="field" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#97acbe"/><stop offset=".35" stop-color="#c3d1dc"/><stop offset="1" stop-color="#e8eff4"/></linearGradient>
-      <linearGradient id="drift" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f5f9fb"/><stop offset="1" stop-color="#d9e3eb"/></linearGradient>
-      <linearGradient id="topFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0a1622"/><stop offset=".5" stop-color="#0a1622"/><stop offset="1" stop-color="#0a1622" stop-opacity="0"/></linearGradient>
-      <linearGradient id="toWhite" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/></linearGradient>
-      <linearGradient id="layer" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#525a63"/><stop offset=".3" stop-color="#7a7c7d"/><stop offset=".62" stop-color="#b8b2a6"/><stop offset=".8" stop-color="#ddd7ca"/><stop offset=".93" stop-color="#e8e2d5"/><stop offset="1" stop-color="#a7a195"/></linearGradient>
-      <linearGradient id="cone" gradientUnits="userSpaceOnUse" x1="1530" y1="478" x2="1300" y2="884"><stop offset="0" stop-color="#eaf1f7" stop-opacity=".22"/><stop offset="1" stop-color="#eaf1f7" stop-opacity="0"/></linearGradient>
-      <radialGradient id="bead"><stop offset="0" stop-color="#fff3e2" stop-opacity=".95"/><stop offset="1" stop-color="#fff3e2" stop-opacity="0"/></radialGradient>
-    </defs>
-
-    <rect width="1600" height="1000" fill="url(#sky)"/>
-    <rect width="1600" height="320" fill="url(#topFade)"/>
-    <g class="px" data-d=".12">
-    <g id="stars"></g>
-
-    <circle cx="1420" cy="262" r="330" fill="url(#glow)"/>
-    <circle cx="1420" cy="262" r="84" fill="url(#moon)"/>
-    <g fill="#c9c3b3" opacity=".55"><circle cx="1396" cy="246" r="13"/><circle cx="1438" cy="288" r="9"/><circle cx="1447" cy="238" r="6"/><circle cx="1404" cy="292" r="5"/><circle cx="1373" cy="276" r="4"/></g>
-    </g>
-
-    <!-- far ridge, snow caps lit from the moon side -->
-    <g class="px" data-d=".25">
-    <path fill="#233d55" d="M-80 690 L0 690 L90 655 Q120 640 150 652 L250 620 Q280 606 310 622 L420 668 L540 600 Q565 588 590 602 L720 660 L850 615 Q875 604 900 617 L1010 664 L1120 628 Q1150 616 1180 630 L1300 672 L1420 622 Q1450 610 1480 624 L1600 660 L1680 660 V1000 H-80 Z"/>
-    <g fill="#7290a9" opacity=".5">
-      <path d="M262 614 Q280 606 310 622 L300 628 L288 623 L276 630 Z"/>
-      <path d="M548 596 Q565 588 590 602 L580 609 L568 604 L557 611 Z"/>
-      <path d="M858 610 Q875 604 900 617 L890 623 L878 618 L867 625 Z"/>
-      <path d="M1132 623 Q1150 616 1180 630 L1170 636 L1157 631 L1145 637 Z"/>
-      <path d="M1432 617 Q1450 610 1480 624 L1470 630 L1457 625 L1445 631 Z"/>
-    </g>
-    </g>
-    <g class="px" data-d=".4">
-    <path fill="#182e43" d="M-80 760 L0 760 C180 728 340 748 500 736 C680 722 840 752 1020 740 C1200 728 1390 752 1600 734 L1680 734 V1000 H-80 Z"/>
-
-    <!-- Ulsan's shipyard cranes on the horizon -->
-    <g fill="#10223a">
-      <path d="M196 752 L207 752 L223 640 L214 640 Z M402 752 L413 752 L401 640 L392 640 Z"/>
-      <rect x="170" y="626" width="262" height="16"/>
-      <rect x="280" y="615" width="34" height="12"/>
-      <rect x="296" y="642" width="2" height="54"/>
-      <rect x="291" y="696" width="12" height="7"/>
-      <rect x="556" y="660" width="8" height="84"/>
-      <rect x="498" y="652" width="154" height="6"/>
-      <rect x="498" y="658" width="20" height="12"/>
-      <rect x="556" y="642" width="8" height="12"/>
-    </g>
-    <circle class="blink" cx="172" cy="623" r="3.2" fill="#ff5545"/>
-    <circle class="blink" cx="430" cy="623" r="3.2" fill="#ff5545" style="animation-delay:-1.2s"/>
-    <circle class="blink" cx="650" cy="650" r="2.8" fill="#ff5545" style="animation-delay:-.6s"/>
-    <g id="lights" fill="#dbe7f0"></g>
-    </g>
-
-    <path fill="url(#field)" d="M0 815 C240 796 500 812 760 804 C1000 796 1250 816 1600 800 V1000 H0 Z"/>
-    <path fill="none" stroke="#eef4f8" stroke-opacity=".55" stroke-width="2" d="M0 815 C240 796 500 812 760 804 C1000 796 1250 816 1600 800"/>
-
-    <g class="px" data-d=".6">
-    <!-- work light, cast shadow -->
-    <polygon points="1530,478 1140,886 1450,886" fill="url(#cone)"/>
-    <path fill="#2a4258" opacity=".35" d="M1480 884 C1380 906 1100 916 840 898 C960 884 1080 878 1110 880 Z"/>
-    <ellipse cx="1290" cy="885" rx="214" ry="9" fill="#1c2f42" opacity=".45"/>
-
-    <!-- gantry printer -->
-    <g>
-      <path d="M1040 820 L1000 884 M1540 820 L1580 884" stroke="#1f2f3d" stroke-width="6"/>
-      <rect x="1031" y="468" width="18" height="416" fill="#1f2f3d"/><rect x="1045" y="468" width="4" height="416" fill="#7d95a9"/>
-      <rect x="1531" y="468" width="18" height="416" fill="#1f2f3d"/><rect x="1545" y="468" width="4" height="416" fill="#7d95a9"/>
-      <rect x="992" y="880" width="96" height="10" rx="2" fill="#16232e"/><rect x="1492" y="880" width="96" height="10" rx="2" fill="#16232e"/>
-      <rect x="1016" y="452" width="548" height="22" rx="3" fill="#263646"/>
-      <rect x="1016" y="471" width="548" height="3" fill="#16222d"/>
-      <path d="M1016 462 H1564" stroke="#3a4d5e" stroke-width="1.5"/>
-      <rect x="1018" y="447" width="544" height="6" rx="3" fill="#eef4f8"/>
-    </g>
-
-    <g id="dome"></g>
-
-    <g class="carriage">
-      <rect x="1262" y="440" width="56" height="40" rx="5" fill="#33485c"/>
-      <rect x="1311" y="442" width="5" height="36" fill="#8aa3b8" opacity=".85"/>
-      <rect x="1264" y="436" width="52" height="5" rx="2.5" fill="#eef4f8"/>
-      <circle class="blink" cx="1276" cy="455" r="3.6" fill="#ff4a3a"/>
-      <rect x="1284" y="480" width="12" height="100" fill="#41566a"/>
-      <rect x="1292" y="480" width="4" height="100" fill="#8fa7bb"/>
-      <path d="M1283 580 H1297 L1293 592 H1287 Z" fill="#2c3d4d"/>
-      <circle cx="1290" cy="597" r="18" fill="url(#bead)" opacity=".55"/>
-      <ellipse cx="1290" cy="596" rx="5" ry="3" fill="#efe8da"/>
-    </g>
-
-    </g>
-    <!-- foreground drifts -->
-    <g class="px" data-d="1">
-    <path fill="url(#drift)" d="M-80 1000 V914 L0 912 C120 892 260 900 380 926 C470 946 540 972 600 1000 Z"/>
-    <path fill="#c6d4df" opacity=".75" d="M-80 1000 V953 L0 952 C150 942 300 958 420 1000 Z"/>
-    <path fill="url(#drift)" d="M1680 1000 V938 L1600 936 C1520 924 1430 944 1360 1000 Z"/>
-    </g>
-    <rect class="fade" y="920" width="1600" height="80" fill="url(#toWhite)"/>
-  </svg>
+  <!-- The photoreal three.js scene, rendered offline (tools/capture/stage-hero.html): the poster is the
+       video's first frame, the video loops it (assets/fx/fx-video.js). Phones and portrait tablets get
+       the band below the copy; desktops one render per aspect of the hero box, which is the window but
+       never shorter than its copy (~860px), so the scene stays clear of the text under object-fit: cover. -->
+  <picture class="fx-poster" aria-hidden="true">
+    <source media="(max-width: 760px)" srcset="assets/video/hero-band-s.webp?v=1">
+    <source media="(orientation: portrait) and (max-width: 1100px)" srcset="assets/video/hero-band.webp?v=1">
+    <source media="(min-aspect-ratio: 19/10) and (min-width: 1634px)" srcset="assets/video/hero-21x10.webp?v=1">
+    <source media="(min-aspect-ratio: 17/10) and (min-width: 1462px)" srcset="assets/video/hero-16x9.webp?v=1">
+    <source media="(max-aspect-ratio: 3/2), (max-width: 1210px) and (max-height: 810px)" srcset="assets/video/hero-4x3.webp?v=1">
+    <img src="assets/video/hero-16x10.webp?v=1" alt="" fetchpriority="high">
+  </picture>
+  <video class="fx-video" muted loop playsinline preload="auto" disablepictureinpicture disableremoteplayback aria-hidden="true" tabindex="-1">
+    <source media="(max-width: 760px)" src="assets/video/hero-band-s.mp4?v=1" type="video/mp4">
+    <source media="(orientation: portrait) and (max-width: 1100px)" src="assets/video/hero-band.mp4?v=1" type="video/mp4">
+    <source media="(min-aspect-ratio: 19/10) and (min-width: 1634px)" src="assets/video/hero-21x10.mp4?v=1" type="video/mp4">
+    <source media="(min-aspect-ratio: 17/10) and (min-width: 1462px)" src="assets/video/hero-16x9.mp4?v=1" type="video/mp4">
+    <source media="(max-aspect-ratio: 3/2), (max-width: 1210px) and (max-height: 810px)" src="assets/video/hero-4x3.mp4?v=1" type="video/mp4">
+    <source src="assets/video/hero-16x10.mp4?v=1" type="video/mp4">
+  </video>
   <canvas class="snow" data-density="1.1" aria-hidden="true"></canvas>
 
   <div class="wrap hero-main">
@@ -185,7 +105,10 @@
     </div>
     <div class="themes">
       <article class="theme" data-tag="print">
-        <div class="fx" data-fx="print" role="group" aria-label="Interactive: 3D concrete printing speed and buildability"></div>
+        <div class="fx" data-fx="print" role="group" aria-label="Interactive: 3D concrete printing speed and buildability">
+          <picture class="fx-poster" aria-hidden="true"><source media="(min-width: 961px) and (max-height: 960px)" srcset="assets/video/print-16x10.webp?v=1"><img src="assets/video/print-4x3.webp?v=1" alt="" loading="lazy" decoding="async"></picture>
+          <video class="fx-video" muted loop playsinline preload="none" disablepictureinpicture disableremoteplayback aria-hidden="true" tabindex="-1"><source media="(min-width: 961px) and (max-height: 960px)" src="assets/video/print-16x10.mp4?v=1" type="video/mp4"><source media="(max-width: 760px)" src="assets/video/print-4x3-s.mp4?v=1" type="video/mp4"><source src="assets/video/print-4x3.mp4?v=1" type="video/mp4"></video>
+        </div>
         <div class="tx">
           <h3>3D concrete printing</h3>
           <p>Fibers, binders and admixtures tuned for printability and early strength, with interlayer bond, fracture and buildability tested in the lab and simulated with finite elements.</p>
@@ -194,7 +117,10 @@
         </div>
       </article>
       <article class="theme" data-tag="lunar">
-        <div class="fx" data-fx="moon" role="group" aria-label="Interactive: the Moon with a 3D-printed habitat"></div>
+        <div class="fx" data-fx="moon" role="group" aria-label="Interactive: the Moon with a 3D-printed habitat">
+          <picture class="fx-poster" aria-hidden="true"><source media="(min-width: 961px) and (max-height: 960px)" srcset="assets/video/moon-16x10.webp?v=1"><img src="assets/video/moon-4x3.webp?v=1" alt="" loading="lazy" decoding="async"></picture>
+          <video class="fx-video" muted loop playsinline preload="none" disablepictureinpicture disableremoteplayback aria-hidden="true" tabindex="-1"><source media="(min-width: 961px) and (max-height: 960px)" src="assets/video/moon-16x10.mp4?v=1" type="video/mp4"><source media="(max-width: 760px)" src="assets/video/moon-4x3-s.mp4?v=1" type="video/mp4"><source src="assets/video/moon-4x3.mp4?v=1" type="video/mp4"></video>
+        </div>
         <div class="tx">
           <h3>Building on the Moon</h3>
           <p>Concrete activated with calcium oxide that hardens at ambient temperature without external heating and can be 3D printed. Fibers known to occur in lunar regolith are under study as reinforcement.</p>
@@ -203,7 +129,10 @@
         </div>
       </article>
       <article class="theme" data-tag="materials">
-        <div class="fx" data-fx="heal" role="group" aria-label="Interactive: a self-healing cement composite"></div>
+        <div class="fx" data-fx="heal" role="group" aria-label="Interactive: a self-healing cement composite">
+          <picture class="fx-poster" aria-hidden="true"><source media="(min-width: 961px) and (max-height: 960px)" srcset="assets/video/heal-16x10.webp?v=1"><img src="assets/video/heal-4x3.webp?v=1" alt="" loading="lazy" decoding="async"></picture>
+          <video class="fx-video" muted loop playsinline preload="none" disablepictureinpicture disableremoteplayback aria-hidden="true" tabindex="-1"><source media="(min-width: 961px) and (max-height: 960px)" src="assets/video/heal-16x10.mp4?v=1" type="video/mp4"><source media="(max-width: 760px)" src="assets/video/heal-4x3-s.mp4?v=1" type="video/mp4"><source src="assets/video/heal-4x3.mp4?v=1" type="video/mp4"></video>
+        </div>
         <div class="tx">
           <h3>Low-carbon and smart cement composites</h3>
           <p>Cement-free slag binders, recycled aggregates and industrial by-products, plus composites that heal their own cracks, cure from the inside with plant microfibers, or heat themselves.</p>
@@ -212,7 +141,10 @@
         </div>
       </article>
       <article class="theme" data-tag="ai">
-        <div class="fx" data-fx="fragility" role="group" aria-label="Interactive: seismic fragility curves and building response"></div>
+        <div class="fx" data-fx="fragility" role="group" aria-label="Interactive: seismic fragility curves and building response">
+          <picture class="fx-poster" aria-hidden="true"><source media="(min-width: 961px) and (max-height: 960px)" srcset="assets/video/fragility-16x10.webp?v=1"><img src="assets/video/fragility-4x3.webp?v=1" alt="" loading="lazy" decoding="async"></picture>
+          <video class="fx-video" muted loop playsinline preload="none" disablepictureinpicture disableremoteplayback aria-hidden="true" tabindex="-1"><source media="(min-width: 961px) and (max-height: 960px)" src="assets/video/fragility-16x10.mp4?v=1" type="video/mp4"><source media="(max-width: 760px)" src="assets/video/fragility-4x3-s.mp4?v=1" type="video/mp4"><source src="assets/video/fragility-4x3.mp4?v=1" type="video/mp4"></video>
+        </div>
         <div class="tx">
           <h3>AI for seismic performance</h3>
           <p>Machine-learning models that predict drift, damage states and fragility of steel frames, reinforced concrete walls and seismic isolation systems, so seismic performance can be assessed rapidly.</p>
@@ -221,7 +153,10 @@
         </div>
       </article>
       <article class="theme" data-tag="quake">
-        <div class="fx" data-fx="shake" role="group" aria-label="Interactive: a containment structure and a frame under a synthetic earthquake"></div>
+        <div class="fx" data-fx="shake" role="group" aria-label="Interactive: a containment structure and a frame under a synthetic earthquake">
+          <picture class="fx-poster" aria-hidden="true"><source media="(min-width: 961px) and (max-height: 960px)" srcset="assets/video/shake-16x10.webp?v=1"><img src="assets/video/shake-4x3.webp?v=1" alt="" loading="lazy" decoding="async"></picture>
+          <video class="fx-video" muted loop playsinline preload="none" disablepictureinpicture disableremoteplayback aria-hidden="true" tabindex="-1"><source media="(min-width: 961px) and (max-height: 960px)" src="assets/video/shake-16x10.mp4?v=1" type="video/mp4"><source media="(max-width: 760px)" src="assets/video/shake-4x3-s.mp4?v=1" type="video/mp4"><source src="assets/video/shake-4x3.mp4?v=1" type="video/mp4"></video>
+        </div>
         <div class="tx">
           <h3>Earthquake engineering and fragility</h3>
           <p>Cyclic tests of beam-column joints and coupling beams, and probabilistic fragility of nuclear containments affected by alkali–silica reaction and of tunnels in soil.</p>
@@ -230,7 +165,10 @@
         </div>
       </article>
       <article class="theme" data-tag="monitor">
-        <div class="fx" data-fx="wave" role="group" aria-label="Interactive: ultrasonic crack detection"></div>
+        <div class="fx" data-fx="wave" role="group" aria-label="Interactive: ultrasonic crack detection">
+          <picture class="fx-poster" aria-hidden="true"><source media="(min-width: 961px) and (max-height: 960px)" srcset="assets/video/wave-16x10.webp?v=1"><img src="assets/video/wave-4x3.webp?v=1" alt="" loading="lazy" decoding="async"></picture>
+          <video class="fx-video" muted loop playsinline preload="none" disablepictureinpicture disableremoteplayback aria-hidden="true" tabindex="-1"><source media="(min-width: 961px) and (max-height: 960px)" src="assets/video/wave-16x10.mp4?v=1" type="video/mp4"><source media="(max-width: 760px)" src="assets/video/wave-4x3-s.mp4?v=1" type="video/mp4"><source src="assets/video/wave-4x3.mp4?v=1" type="video/mp4"></video>
+        </div>
         <div class="tx">
           <h3>Ultrasonic and vision-based monitoring</h3>
           <p>Diffuse and guided ultrasonic waves, interferometry and computer vision that find cracks, track self-healing and judge when printed concrete is ready for the next layer.</p>
@@ -477,22 +415,16 @@
 <script src="assets/data.js?v=2"></script>
 <script src="assets/snow.js?v=2"></script>
 <script src="assets/main.js?v=3"></script>
-<script src="assets/fx/print.js?v=4"></script>
-<script src="assets/fx/moon.js?v=3"></script>
-<script src="assets/fx/heal.js?v=4"></script>
-<script src="assets/fx/fragility.js?v=4"></script>
-<script src="assets/fx/shake.js?v=4"></script>
-<script src="assets/fx/wave.js?v=4"></script>
+<script src="assets/fx/fx-video.js?v=1"></script>
 <script src="assets/vendor/gsap/gsap.min.js?v=2"></script>
 <script src="assets/vendor/gsap/ScrollTrigger.min.js?v=2"></script>
 <script src="assets/vendor/gsap/SplitText.min.js?v=2"></script>
 <script src="assets/motion.js?v=3"></script>
-<script type="module" src="assets/hero3d-pr.js?v=1"></script>
-<script type="module" src="assets/fx/moon3d.js?v=4"></script>
-<script type="module" src="assets/fx/shake3d-pr.js?v=2"></script>
-<script type="module" src="assets/fx/print3d-pr.js?v=2"></script>
-<script type="module" src="assets/fx/heal3d-pr.js?v=2"></script>
-<script type="module" src="assets/fx/fragility3d-pr.js?v=2"></script>
-<script type="module" src="assets/fx/wave3d-pr.js?v=2"></script>
+<script type="module" src="assets/fx/moon3d.js?v=5"></script>
+<script type="module" src="assets/fx/shake3d-pr.js?v=3"></script>
+<script type="module" src="assets/fx/print3d-pr.js?v=3"></script>
+<script type="module" src="assets/fx/heal3d-pr.js?v=3"></script>
+<script type="module" src="assets/fx/fragility3d-pr.js?v=3"></script>
+<script type="module" src="assets/fx/wave3d-pr.js?v=3"></script>
 </body>
 </html>

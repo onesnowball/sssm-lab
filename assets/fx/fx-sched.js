@@ -30,11 +30,15 @@ function distance(el) {
   return 0;
 }
 
+// A card the visitor has just touched (fx-video.js marks it .is-waking) goes first.
+const urgent = (el) => !!(el && el.classList && el.classList.contains('is-waking'));
+
 function pump() {
   if (busy || !queue.length) return;
   busy = true;
-  idle(() => {
-    queue.sort((a, b) => distance(a.el) - distance(b.el));
+  const run = queue.some((j) => urgent(j.el)) ? (fn) => setTimeout(fn, 0) : idle;
+  run(() => {
+    queue.sort((a, b) => (urgent(b.el) - urgent(a.el)) || (distance(a.el) - distance(b.el)));
     const job = queue.shift();
     let released = false;
     const release = () => {

@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- Capture stage for the hero video: only the three.js scene of assets/hero3d-pr.js, filling the window.
+     No copy, nav or 2D snow: they stay live HTML over the video on the site. The canvas draws its own
+     copy-side gradient and the fade into the page below, so those are in the video.
+
+     node tools/capture/capture.mjs --url http://127.0.0.1:4173/tools/capture/stage-hero.html \
+       --w 1440 --h 900 --dsf 2 --fps 30 --frames auto --before "__capBegin()" --out /tmp/f/hero-16x10
+     Phone band (the 960:850 slot between the copy and the stats):   --w 960 --h 850 --opts '{"narrow":1}'
+     Other --opts: period (s, default 12), layer (default 16), angle (head position in the first frame).
+     Rendered Dec 2026 at 1200x900 (4x3), 1440x900 (16x10), 1600x900 (16x9), 1890x900 (21x10) and the band,
+     all --dsf 2 --fps 30, encoded with encode.mjs --crossfade 1. Note: frames this big are over the ~4 MB
+     a Node WebSocket message may carry, and Page.captureScreenshot then never returns; those takes read
+     the canvas instead (toDataURL in the step's own task, fetched in 3 MB slices). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>capture stage: hero</title>
+<script>document.documentElement.classList.add('webgl');</script>
+<script type="importmap">{"imports":{"three":"/assets/vendor/three/three.module.js","three/addons/":"/assets/vendor/three/addons/"}}</script>
+<style>
+  html, body { margin: 0; padding: 0; background: #0a1622; overflow: hidden; }
+  .hero { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: #0a1622; }
+  .hero3d { position: absolute; inset: 0; }
+  .hero3d canvas { display: block; width: 100%; height: 100%; }
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+</style>
+</head>
+<body>
+<section class="hero"></section>
+<script type="module" src="/assets/hero3d-pr.js"></script>
+</body>
+</html>
