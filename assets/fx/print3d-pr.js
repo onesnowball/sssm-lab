@@ -14,6 +14,8 @@
    - a longer, lower camera with slight handheld motion; quality tiers by card size.
    Falls back to the 2D figure (window.FX2D.print) when three.js or WebGL is unavailable. */
 
+import { slot, yieldToMain } from './fx-sched.js';
+
 const ROOT = document.documentElement;
 const NODES = Array.from(document.querySelectorAll('.fx[data-fx="print"]'));
 
@@ -310,6 +312,75 @@ varying float vA;
 void main() {
   gl_FragColor = vec4(uCol, texture2D(uTex, gl_PointCoord).a * vA);
 }`;
+// Radiance .hdr decoder for a worker: RLE scanlines -> RGBA half floats, as HDRLoader does it.
+const HDR_WORKER = `
+const base = new Uint32Array(512), shift = new Uint32Array(512);
+for (let i = 0; i < 256; ++i) {
+  const e = i - 127;
+  if (e < -27) { base[i] = 0; base[i | 256] = 0x8000; shift[i] = shift[i | 256] = 24; }
+  else if (e < -14) { base[i] = 0x0400 >> (-e - 14); base[i | 256] = (0x0400 >> (-e - 14)) | 0x8000; shift[i] = shift[i | 256] = -e - 1; }
+  else if (e <= 15) { base[i] = (e + 15) << 10; base[i | 256] = ((e + 15) << 10) | 0x8000; shift[i] = shift[i | 256] = 13; }
+  else if (e < 128) { base[i] = 0x7c00; base[i | 256] = 0xfc00; shift[i] = shift[i | 256] = 24; }
+  else { base[i] = 0x7c00; base[i | 256] = 0xfc00; shift[i] = shift[i | 256] = 13; }
+}
+const fv = new Float32Array(1), uv = new Uint32Array(fv.buffer);
+const half = (v) => { fv[0] = v > 65504 ? 65504 : v; const f = uv[0], e = (f >> 23) & 0x1ff; return base[e] + ((f & 0x007fffff) >> shift[e]); };
+onmessage = (ev) => {
+  try {
+    const b = new Uint8Array(ev.data);
+    let p = 0;
+    const line = () => { let t = ''; while (p < b.length && b[p] !== 10) t += String.fromCharCode(b[p++]); p++; return t; };
+    if (!/^#\\?(RADIANCE|RGBE)/.test(line())) throw new Error('not a Radiance file');
+    while (p < b.length && line() !== '') { /* header */ }
+    const m = line().match(/-Y\\s+(\\d+)\\s+\\+X\\s+(\\d+)/);
+    if (!m) throw new Error('resolution');
+    const h = +m[1], w = +m[2], out = new Uint16Array(w * h * 4), sl = new Uint8Array(w * 4), one = half(1);
+    const w2 = w >> 1, h2 = h >> 1, acc = new Float32Array(w2 * 3), small = new Uint16Array(w2 * h2 * 4);
+    for (let y = 0; y < h; y++) {
+      if (b[p] !== 2 || b[p + 1] !== 2 || ((b[p + 2] << 8) | b[p + 3]) !== w) throw new Error('unsupported scanline');
+      p += 4;
+      for (let c = 0; c < 4; c++) {
+        let x = 0;
+        const o = c * w;
+        while (x < w) {
+          let n = b[p++];
+          if (n > 128) { n -= 128; sl.fill(b[p++], o + x, o + x + n); }
+          else { sl.set(b.subarray(p, p + n), o + x); p += n; }
+          x += n;
+        }
+      }
+      for (let x = 0; x < w; x++) {
+        const s = Math.pow(2, sl[3 * w + x] - 128) / 255, o = (y * w + x) * 4;
+        const r = sl[x] * s, g = sl[w + x] * s, bl = sl[2 * w + x] * s;
+        out[o] = half(r); out[o + 1] = half(g); out[o + 2] = half(bl); out[o + 3] = one;
+        const a = (x >> 1) * 3;
+        if (a < w2 * 3) { acc[a] += r; acc[a + 1] += g; acc[a + 2] += bl; }
+      }
+      if (y & 1) {
+        const row = (y >> 1) * w2 * 4;
+        for (let x = 0; x < w2; x++) {
+          small[row + x * 4] = half(acc[x * 3] / 4); small[row + x * 4 + 1] = half(acc[x * 3 + 1] / 4); small[row + x * 4 + 2] = half(acc[x * 3 + 2] / 4); small[row + x * 4 + 3] = one;
+        }
+        acc.fill(0);
+      }
+    }
+    postMessage({ w, h, data: out, w2, h2, small }, [out.buffer, small.buffer]);
+  } catch (err) { postMessage({ error: String(err) }); }
+};`;
+function decodeHdrOffThread(buf) {
+  return new Promise((resolve) => {
+    let url = null, wk = null;
+    const end = (v) => { try { wk && wk.terminate(); if (url) URL.revokeObjectURL(url); } catch (e) { /* ignore */ } resolve(v); };
+    try {
+      url = URL.createObjectURL(new Blob([HDR_WORKER], { type: 'text/javascript' }));
+      wk = new Worker(url);
+    } catch (e) { end(null); return; }
+    wk.onmessage = (ev) => end(ev.data && !ev.data.error ? ev.data : null);
+    wk.onerror = () => end(null);
+    wk.postMessage(buf.slice(0));
+  });
+}
+
 /* ── post-processing shaders (HDR pipeline: scene → SSAO → composite/DoF → bloom → grade) ── */
 const FSQ_VERT = `
 varying vec2 vUv;
@@ -1213,15 +1284,23 @@ function mount(el, THREE, X) {
     const warm = new THREE.SpotLight(new THREE.Color().setRGB(1.0, 0.82, 0.62), 0, 1.6, 0.75, 0.85, 2);
     scene.add(warm, warm.target);
 
-    /* textures: procedural PBR maps baked offline (tools/gen-pr-textures.py) */
-    const loader = new THREE.TextureLoader();
+    /* textures: decoded off the main thread (createImageBitmap) while the rest is built; each
+       is uploaded on its own later, so no single task decodes or uploads several */
     const PR = new URL('../pr/', import.meta.url).href;
+    const uploads = [], decodes = [];
     const tex = (name, srgb, rx = 1, ry = 1) => {
-      const t = keep(loader.load(PR + name, () => { texReady++; if (!raf) renderNow(); }));
+      const t = keep(new THREE.Texture());
       t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.repeat.set(rx, ry);
       t.anisotropy = 8;
+      t.flipY = false;                         // the bitmap is decoded already flipped
+      decodes.push(fetch(PR + name)
+        .then((res) => { if (!res.ok) throw new Error(name + ' ' + res.status); return res.blob(); })
+        .then((b) => createImageBitmap(b, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }))
+        .then((bmp) => { t.image = bmp; t.needsUpdate = true; texReady++; })
+        .catch((err) => console.warn('[print3d-pr] texture', err)));
+      uploads.push(t);
       return t;
     };
     const cAlb = tex('concrete030-printed-albedo-1k.webp', true), cNrm = tex('concrete030-printed-normal-1k.webp', false), cOrm = tex('concrete030-printed-orm-1k.webp', false);
@@ -1235,6 +1314,7 @@ function mount(el, THREE, X) {
       const t = keep(new THREE.CanvasTexture(c));
       t.colorSpace = THREE.SRGBColorSpace;
       t.anisotropy = 4;
+      uploads.push(t);
       return t;
     }
     const glowTex = canvasTex(64, 64, (g) => {
@@ -1565,23 +1645,12 @@ function mount(el, THREE, X) {
 
     // photographed workshop (Poly Haven, CC0): lights the scene and, projected onto a ground
     // plane, becomes the floor and surroundings the printer stands in
-    const hdrLoader = new X.HDRLoader();
-    hdrLoader.load(PR + 'hdri-university-workshop-1k.hdr', (t) => {
-      t.mapping = THREE.EquirectangularReflectionMapping;
-      keep(t);
-      const sky = new X.GroundedSkybox(t, SKY_H, 26, 96);
-      sky.material.fog = false;
-      sky.material.depthWrite = true;
-      sky.material.color.setScalar(SKY_K);
-      sky.position.y = SKY_H - BED.t;
-      sky.rotation.y = SKY_ROT;
-      keep(sky.geometry); keep(sky.material);
-      scene.add(sky);
-      S.hdr = t;
-      if (renderer) { applyEnv(); if (!raf) renderNow(); }
-    });
+    const hdrBuf = fetch(PR + 'hdri-university-workshop-1k.hdr')
+      .then((res) => (res.ok ? res.arrayBuffer() : null)).catch(() => null);
+    const hdrData = hdrBuf.then((b) => (b ? decodeHdrOffThread(b) : null));
 
-    S = { scene, camera, key, warm, U, work, bead, beadGeo, capEnd, capStart, mSoft, clods, hdr: null,
+    S = { scene, camera, key, warm, U, work, bead, beadGeo, capEnd, capStart, mSoft, clods, hdr: null, sky: null,
+      uploads, texDecoded: Promise.all(decodes), hdrBuf, hdrData,
       dust, dustGeo, dustMat, duPos, duA, duSize,
       bridge, carriage, head, stream, mStream, mLed, aoMat, BOUNDS, disposables, env: null,
       ledAcc: C3(P.acc), ledRed: C3(P.danger) };
@@ -1669,8 +1738,14 @@ function mount(el, THREE, X) {
     [p.scene, p.ao, p.aoBlur, p.comp, p.aoMat, p.blurMat, p.compMat, p.finalMat, p.bloom, p.quad].forEach((o) => { try { o.dispose(); } catch (e) { /* ignore */ } });
     if (p.scene.depthTexture) p.scene.depthTexture.dispose();
   }
-  function renderPost() {
+  // stage (setup only): 1 = scene, AO and composite; 2 = bloom and grade; default both
+  function renderPost(stage = 0) {
     const r = renderer, p = post, cam = S.camera;
+    if (stage === 2) {
+      p.bloom.render(r, null, p.comp, 0, false);
+      p.quad.material = p.finalMat; r.setRenderTarget(null); p.quad.render(r);
+      return;
+    }
     r.setRenderTarget(p.scene);
     r.render(S.scene, cam);
     p.aoMat.uniforms.uProj.value.copy(cam.projectionMatrix);
@@ -1683,12 +1758,19 @@ function mount(el, THREE, X) {
     p.quad.material = p.aoMat; r.setRenderTarget(p.ao); p.quad.render(r);
     p.quad.material = p.blurMat; r.setRenderTarget(p.aoBlur); p.quad.render(r);
     p.quad.material = p.compMat; r.setRenderTarget(p.comp); p.quad.render(r);
+    if (stage === 1) { r.setRenderTarget(null); return; }
     p.bloom.render(r, null, p.comp, 0, false);
     p.quad.material = p.finalMat; r.setRenderTarget(null); p.quad.render(r);
   }
 
-  function makeRenderer() {
-    if (!S) buildScene();
+  // Setup runs in chunks (each well under ~40 ms), one figure at a time through the shared
+  // scheduler, both the first time and after a GPU release: CPU scene, context, decoded
+  // textures, HDR parse, grounded backdrop, PMREM, post targets, asynchronous shader compiles,
+  // one texture upload per chunk, a shadow warm-up, then the first visible frame.
+  let building = false, buildGen = 0;
+  const chunk = (name, fn) => fn();                   // one synchronous step (names document them)
+
+  function newContext() {
     const cv = document.createElement('canvas');
     const r = new THREE.WebGLRenderer({ canvas: cv, antialias: false, powerPreference: 'high-performance' });
     if (!r.getContext()) throw new Error('no WebGL context');
@@ -1701,26 +1783,194 @@ function mount(el, THREE, X) {
     cv.className = 'fx3d-stage';
     cv.setAttribute('aria-hidden', 'true');
     cv.dataset.engine = 'three.js r' + THREE.REVISION;
-    cv.addEventListener('webglcontextlost', onLost, false);
-    cv.addEventListener('click', restart);
-    renderer = r;
-    canvas = cv;
-    applyEnv();
-    tier = tierFor(el.clientWidth || 600);
-    makePost();
-    el.insertBefore(cv, poster.nextSibling);
-    layout();
-    tDirtyAll = true;
-    renderNow();
+    return r;
   }
 
-  function ensureRenderer() {
-    if (renderer || dead) return;
-    try { makeRenderer(); }
-    catch (err) {
+  function hdrTexture(d, buf, small) {
+    // decoded in the worker; HDRLoader on the main thread only if that failed
+    const t = d ? (small ? new THREE.DataTexture(d.small, d.w2, d.h2, THREE.RGBAFormat, THREE.HalfFloatType)
+      : new THREE.DataTexture(d.data, d.w, d.h, THREE.RGBAFormat, THREE.HalfFloatType)) : new X.HDRLoader().createDataTexture(buf);
+    t.colorSpace = THREE.LinearSRGBColorSpace;
+    t.needsUpdate = true;
+    t.mapping = THREE.EquirectangularReflectionMapping;
+    t.generateMipmaps = false;
+    t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter;
+    t.flipY = true;
+    S.disposables.push(t);
+    return t;
+  }
+
+  function makeSky() {
+    const sky = new X.GroundedSkybox(S.hdr, SKY_H, 26, 64);
+    sky.material.fog = false;
+    sky.material.depthWrite = true;
+    sky.material.color.setScalar(SKY_K);
+    sky.position.y = SKY_H - BED_T;
+    sky.rotation.y = SKY_ROT;
+    S.disposables.push(sky.geometry, sky.material);
+    S.scene.add(sky);
+    S.sky = sky;
+  }
+
+  // Post-processing programs, compiled without blocking (each material on a quad, with a render
+  // target bound so the program matches the one used later).
+  async function compilePost(r) {
+    const p = post, cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), g = new THREE.PlaneGeometry(2, 2);
+    const groups = [[p.aoMat, p.blurMat, p.compMat], [p.bloom.materialHighPassFilter, p.bloom.compositeMaterial, p.bloom.blendMaterial], p.bloom.separableBlurMaterials];
+    for (const mats of groups) {
+      const sc = new THREE.Scene();
+      mats.forEach((m) => sc.add(new THREE.Mesh(g, m)));
+      r.setRenderTarget(p.comp);
+      await r.compileAsync(sc, cam);
+      r.setRenderTarget(null);
+      await yieldToMain();
+    }
+    const sc = new THREE.Scene();
+    sc.add(new THREE.Mesh(g, p.finalMat));
+    await r.compileAsync(sc, cam);
+    g.dispose();
+  }
+
+  async function buildRenderer(alive) {
+    if (!S) { chunk('scene', buildScene); await yieldToMain(); if (!alive()) return null; }
+    const r = chunk('context', newContext);
+    const bail = () => { try { disposePost(); if (S.env) { S.env.dispose(); S.env = null; } r.dispose(); r.forceContextLoss(); } catch (e) { /* ignore */ } return null; };
+    await yieldToMain();
+    if (!alive()) return bail();
+    await S.texDecoded;                                 // decoded off the main thread
+    if (!S.hdr) {
+      const buf = await S.hdrBuf, d = await S.hdrData;
+      if (!alive()) return bail();
+      if (buf) {
+        chunk('hdr', () => { S.hdr = hdrTexture(d, buf); S.hdrEnv = d ? hdrTexture(d, buf, true) : S.hdr; });
+        await yieldToMain();
+      }
+    }
+    if (S.hdr && !S.sky) { chunk('skybox', makeSky); await yieldToMain(); }
+    if (!alive()) return bail();
+    // PMREM compiles its own shaders and creates their pipelines on first use: do that on a tiny
+    // dummy map first, one step per chunk, then prefilter the real one
+    if (S.hdr) {
+      const pm = new THREE.PMREMGenerator(r);
+      chunk('pmrem-compile', () => pm.compileEquirectangularShader());
+      await yieldToMain();
+      chunk('pmrem-warm', () => {
+        const d = new THREE.DataTexture(new Uint16Array(16 * 8 * 4), 16, 8, THREE.RGBAFormat, THREE.HalfFloatType);
+        d.mapping = THREE.EquirectangularReflectionMapping;
+        d.needsUpdate = true;
+        pm.fromEquirectangular(d).dispose();
+        d.dispose();
+      });
+      await yieldToMain();
+      chunk('pmrem', () => applyEnv(r, pm));
+      pm.dispose();
+    } else chunk('pmrem', () => applyEnv(r));
+    await yieldToMain();
+    if (!alive()) return bail();
+    chunk('post', () => { tier = tierFor(el.clientWidth || 600); makePost(); });
+    await yieldToMain();
+    // scene programs (hidden-until-needed objects included), then the post passes
+    const hidden = [S.capEnd, S.capStart, S.stream, S.dust].filter((o) => !o.visible);
+    hidden.forEach((o) => { o.visible = true; });
+    r.setRenderTarget(post.scene);
+    await r.compileAsync(S.scene, S.camera);
+    r.setRenderTarget(null);
+    hidden.forEach((o) => { o.visible = false; });
+    if (!alive()) return bail();
+    await compilePost(r);
+    if (!alive()) return bail();
+    for (const t of S.uploads) {
+      if (!t.image) continue;
+      chunk('upload', () => r.initTexture(t));
+      await yieldToMain();
+      if (!alive()) return bail();
+    }
+    // The GPU pipeline for each program is created at its first draw (on macOS not at compile),
+    // and depth programs on the first shadow pass: draw a few materials per chunk, off screen.
+    const orig = new Map();
+    S.scene.traverse((o) => orig.set(o, o.visible));
+    hidden.forEach((o) => { o.visible = true; });
+    const items = [];
+    S.scene.traverseVisible((o) => { if (o.isMesh || o.isPoints || o.isLine) items.push(o); });
+    const byMat = new Map();
+    for (const o of items) {
+      const m = Array.isArray(o.material) ? o.material[0] : o.material;
+      const k = m.uuid + (o.isInstancedMesh ? 'i' : '');
+      if (!byMat.has(k)) byMat.set(k, []);
+      byMat.get(k).push(o);
+    }
+    const groups = [...byMat.values()];
+    for (const g of groups) {
+      const set = new Set(g);
+      chunk('warm', () => {
+        items.forEach((o) => { o.visible = set.has(o); });
+        r.setRenderTarget(post.scene);
+        r.render(S.scene, S.camera);
+        r.setRenderTarget(null);
+        items.forEach((o) => { o.visible = true; });
+      });
+      await yieldToMain();
+      if (!alive()) { orig.forEach((v, o) => { o.visible = v; }); return bail(); }
+    }
+    orig.forEach((v, o) => { o.visible = v; });
+    const pb = post.bloom, warmPost = [post.aoMat, post.blurMat, post.compMat, pb.materialHighPassFilter, ...pb.separableBlurMaterials,
+      pb.compositeMaterial, pb.blendMaterial].map((m) => [m]);
+    const scratch = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });   // sampled by none of them
+    for (const mats of warmPost) {
+      chunk('warm-post', () => {
+        for (const m of mats) { post.quad.material = m; r.setRenderTarget(scratch); post.quad.render(r); }
+        r.setRenderTarget(null);
+      });
+      await yieldToMain();
+      if (!alive()) { scratch.dispose(); return bail(); }
+    }
+    scratch.dispose();
+    chunk('warm-post', () => { post.quad.material = post.finalMat; r.setRenderTarget(null); post.quad.render(r); });
+    await yieldToMain();
+    if (!alive()) return bail();
+    // first full-size passes (render-target allocation), still off screen
+    const withR = (fn) => { renderer = r; try { fn(); } finally { renderer = null; } };
+    chunk('size', () => withR(() => layout()));
+    await yieldToMain();
+    if (!alive()) return bail();
+    chunk('pass-scene', () => withR(() => { syncScene(); r.setRenderTarget(post.scene); r.render(S.scene, S.camera); r.setRenderTarget(null); }));
+    await yieldToMain();
+    if (!alive()) return bail();
+    chunk('pass-ao', () => withR(() => renderPost(1)));
+    await yieldToMain();
+    if (!alive()) return bail();
+    chunk('pass-bloom', () => withR(() => renderPost(2)));
+    await yieldToMain();
+    if (!alive()) return bail();
+    return r;
+  }
+
+  async function ensureRenderer() {
+    if (renderer || building || dead) return;
+    building = true;
+    const gen = ++buildGen;
+    const alive = () => !dead && gen === buildGen && near;
+    const done = await slot(el);
+    try {
+      if (!alive()) return;
+      const r = await buildRenderer(alive);
+      if (!r) return;
+      chunk('first-frame', () => {
+        renderer = r;
+        canvas = r.domElement;
+        canvas.addEventListener('webglcontextlost', onLost, false);
+        canvas.addEventListener('click', restart);
+        el.insertBefore(canvas, poster.nextSibling);
+        layout();
+        tDirtyAll = true;
+        if (rm) renderStill(); else renderNow();
+      });
+    } catch (err) {
       console.warn('[print3d-pr] WebGL figure failed; showing the 2D figure.', err);
       setTimeout(() => fallback(el), 0);
-      return;
+    } finally {
+      building = false;
+      done();
     }
     sync();
   }
@@ -1766,19 +2016,18 @@ function mount(el, THREE, X) {
 
   // Image-based light, prefiltered through PMREM: the photographed workshop once its HDR has
   // loaded, a procedural stand-in until then.
-  function applyEnv() {
-    if (!renderer) return;
+  function applyEnv(r, gen) {
     if (S.env) { S.env.dispose(); S.env = null; }
     if (S.hdr) {
-      const pm = new THREE.PMREMGenerator(renderer);
-      S.env = pm.fromEquirectangular(S.hdr).texture;
-      pm.dispose();
+      const pm = gen || new THREE.PMREMGenerator(r);
+      S.env = pm.fromEquirectangular(S.hdrEnv || S.hdr).texture;   // half-size copy: same light, a quarter of the work
+      if (!gen) pm.dispose();
       S.scene.environment = S.env;
       S.scene.environmentIntensity = ENV_K;
       S.scene.environmentRotation.set(0, SKY_ROT, 0);
       S.scene.background = null;
     } else {
-      S.env = X.createWorkshopEnvironment(THREE, renderer);
+      S.env = X.createWorkshopEnvironment(THREE, r);
       S.scene.environment = S.env;
       S.scene.environmentIntensity = 0.5;
       S.scene.background = S.env;
@@ -2145,18 +2394,19 @@ function mount(el, THREE, X) {
   ro.observe(el);
   observers.push(ro);
 
-  // GPU budget: build the renderer within about a viewport of the screen, drop it (and its
-  // context) beyond about two, and keep the simulation and a still meanwhile.
+  // GPU budget: build the renderer within about one and a half viewports of the screen (so it
+  // is ready before it shows), drop it and its context beyond about two and a half, and keep
+  // the simulation and a still meanwhile.
   const ioNear = new IntersectionObserver((es) => {
     if (!es[es.length - 1].isIntersecting) return;
     near = true;
-    if (!renderer) { ensureRenderer(); if (renderer && rm) renderStill(); }
-  }, { rootMargin: '100% 0px' });
+    if (!renderer) ensureRenderer();
+  }, { rootMargin: '150% 0px' });
   const ioFar = new IntersectionObserver((es) => {
     if (es[es.length - 1].isIntersecting) return;
     near = false;
     releaseRenderer(true);
-  }, { rootMargin: '200% 0px' });
+  }, { rootMargin: '250% 0px' });
   const ioVis = new IntersectionObserver((es) => {
     onScreen = es[es.length - 1].isIntersecting;
     sync();

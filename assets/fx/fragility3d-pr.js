@@ -18,7 +18,12 @@
    GPU budget: the WebGL renderer exists only while the card is within about one viewport of the
    screen; beyond about two it is disposed, its context released and a still stands in.
    Falls back to the 2D canvas figure (assets/fx/fragility.js, window.FX2D.fragility) when three.js
-   or WebGL is unavailable, and to direct (un-post-processed) rendering without float targets. */
+   or WebGL is unavailable, and to direct (un-post-processed) rendering without float targets.
+   Setup never blocks the main thread for long: it waits its turn in the shared scheduler (fx-sched.js),
+   decodes images off-thread, paints the street plan in a worker, and splits renderer creation, HDR
+   parse, PMREM, texture uploads, async shader compiles and the first frame into separate chunks. */
+
+import { slot, yieldToMain } from './fx-sched.js';
 
 const ROOT = document.documentElement;
 const NODES = Array.from(document.querySelectorAll('.fx[data-fx="fragility"]'));
@@ -309,23 +314,250 @@ const AMB_C = (() => {
   return out;
 })();
 
-/* ── shared assets (fetched once per page) ──────────── */
+/* ── shared assets (fetched and decoded once per page, off the main thread) ── */
+const BMP_OPT = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
 let assetsP = null;
-function loadAssets(THREE, HDRLoader) {
+function loadAssets() {
   if (assetsP) return assetsP;
-  const img = (u) => new Promise((res) => {
-    const i = new Image();
-    i.decoding = 'async';
-    i.onload = () => res(i);
-    i.onerror = () => { console.warn(LOG, 'texture failed to load', u); res(null); };
-    i.src = u;
-  });
-  const hdr = HDRLoader
-    ? new HDRLoader().setDataType(THREE.HalfFloatType).loadAsync(URLS.hdr).catch((e) => { console.warn(LOG, 'HDRI failed to load', e); return null; })
-    : Promise.resolve(null);
-  assetsP = Promise.all([hdr, img(URLS.asphalt), img(URLS.grass), img(URLS.concrete)])
-    .then(([h, asphalt, grass, concrete]) => ({ hdr: h, asphalt, grass, concrete }));
+  const canBitmap = typeof createImageBitmap === 'function';
+  // Images decode in the browser's image decoder (createImageBitmap); an <img> + decode() is the fallback.
+  const image = (u) => fetch(u).then((r) => { if (!r.ok) throw new Error(u + ' ' + r.status); return r.blob(); })
+    .then((b) => (canBitmap ? createImageBitmap(b, BMP_OPT) : new Promise((res, rej) => {
+      const i = new Image(); i.onload = () => (i.decode ? i.decode().then(() => res(i), () => res(i)) : res(i)); i.onerror = rej; i.src = URL.createObjectURL(b);
+    })))
+    .catch((e) => { console.warn(LOG, 'texture failed to load', u, e); return null; });
+  // a pre-flipped copy for WebGL (ImageBitmaps ignore UNPACK_FLIP_Y), so textures match the old <img> upload
+  const forGL = (src) => (src && canBitmap && src instanceof ImageBitmap
+    ? createImageBitmap(src, Object.assign({ imageOrientation: 'flipY' }, BMP_OPT)).then((b) => ({ image: b, flipY: false }), () => ({ image: src, flipY: true }))
+    : Promise.resolve(src ? { image: src, flipY: true } : null));
+  const hdr = fetch(URLS.hdr).then((r) => (r.ok ? r.arrayBuffer() : null)).catch((e) => { console.warn(LOG, 'HDRI failed to load', e); return null; });
+  assetsP = Promise.all([hdr, image(URLS.asphalt), image(URLS.grass), image(URLS.concrete)])
+    .then(async ([hdrBuf, asphalt, grass, concrete]) => ({
+      hdrBuf, asphalt, grass, concrete, grassGL: await forGL(grass), concreteGL: await forGL(concrete),
+    }));
   return assetsP;
+}
+// HDR parse result, kept for re-creation after a GPU release (parsed in its own setup chunk)
+let hdrData = null;
+function parseHDR(THREE, HDRLoader, buf) {
+  if (hdrData || !buf || !HDRLoader) return hdrData;
+  try {
+    const d = new HDRLoader().setDataType(THREE.HalfFloatType).parse(buf);
+    hdrData = { data: d.data, width: d.width, height: d.height, type: d.type || THREE.HalfFloatType };
+  } catch (e) { console.warn(LOG, 'HDRI failed to parse', e); }
+  return hdrData;
+}
+
+/* Street plan painter. Pure: everything it needs comes in D, so the same source runs in a worker
+   (OffscreenCanvas) or, as a fallback, on the main thread. `mk(s)` makes an s x s scratch canvas. */
+function paintPlan(cv, w, imgs, D, mk) {
+  const GR = D.GR, L = D.L, B = D.foot;
+  const h = Math.round(w * (GR.z1 - GR.z0) / (GR.x1 - GR.x0));
+  cv.width = w; cv.height = h;
+  const g = cv.getContext('2d');
+  const ppu = w / (GR.x1 - GR.x0);
+  const X = (x) => (x - GR.x0) * ppu, Z = (z) => (z - GR.z0) * ppu;
+  const rnd = mulberry32(4242);
+  // texture swatches remapped to a target colour, sized to a world period
+  const swatch = (img, period, rgb, contrast) => {
+    const s = Math.max(8, Math.round(period * ppu));
+    const c = mk(s);
+    const x = c.getContext('2d');
+    if (img) {
+      x.drawImage(img, 0, 0, s, s);
+      const d = x.getImageData(0, 0, s, s), a = d.data, n = s * s;
+      const m = [0, 0, 0];
+      for (let i = 0; i < n; i++) { m[0] += a[i * 4]; m[1] += a[i * 4 + 1]; m[2] += a[i * 4 + 2]; }
+      m[0] /= n; m[1] /= n; m[2] /= n;
+      for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) a[i * 4 + k] = clamp(rgb[k] + (a[i * 4 + k] - m[k]) * contrast, 0, 255);
+      x.putImageData(d, 0, 0);
+    } else { x.fillStyle = css(rgb); x.fillRect(0, 0, s, s); }
+    return g.createPattern(c, 'repeat');
+  };
+  const grassP = swatch(imgs && imgs.grass, 1.1, [92, 112, 62], 1.0);
+  const asphP = swatch(imgs && imgs.asphalt, 0.8, [84, 86, 90], 3.2);
+  const pave = (() => {
+    // sidewalk: concrete swatch with a fine grid of paver joints
+    const s = Math.max(8, Math.round(0.5 * ppu));
+    const c = mk(s);
+    const x = c.getContext('2d');
+    x.fillStyle = swatch(imgs && imgs.concrete, 0.5, [176, 172, 164], 6); x.fillRect(0, 0, s, s);
+    const step = s / 10;
+    x.strokeStyle = 'rgba(70,66,60,0.22)'; x.lineWidth = Math.max(0.6, ppu / 160);
+    x.beginPath();
+    for (let i = 0; i <= 10; i++) { const v = Math.round(i * step) + 0.5; x.moveTo(v, 0); x.lineTo(v, s); x.moveTo(0, v); x.lineTo(s, v); }
+    x.stroke();
+    return g.createPattern(c, 'repeat');
+  })();
+  // lawn
+  g.fillStyle = grassP; g.fillRect(0, 0, w, h);
+  const lawnTones = [[52, 74, 36], [128, 136, 76], [104, 98, 70], [70, 96, 46]];
+  for (let i = 0; i < 90; i++) {
+    const x = GR.x0 + rnd() * (GR.x1 - GR.x0), z = GR.z0 + rnd() * (GR.z1 - GR.z0), R = (0.3 + 1.3 * rnd()) * ppu;
+    const gr = g.createRadialGradient(X(x), Z(z), 0, X(x), Z(z), R);
+    const tcol = lawnTones[Math.floor(rnd() * lawnTones.length)];
+    gr.addColorStop(0, css(tcol, 0.1 + 0.12 * rnd())); gr.addColorStop(1, css(tcol, 0));
+    g.fillStyle = gr; g.fillRect(X(x) - R, Z(z) - R, 2 * R, 2 * R);
+  }
+  // park promenade and diagonal paths (gravel)
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  g.strokeStyle = 'rgba(196,184,160,0.9)'; g.lineWidth = 0.05 * ppu;
+  rrect(g, X(-L.qx), Z(-L.qz), 2 * L.qx * ppu, 2 * L.qz * ppu, 0.4 * ppu); g.stroke();
+  g.beginPath();
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) { g.moveTo(X(sx * (L.qx - 0.1)), Z(sz * (L.qz - 0.1))); g.lineTo(X(sx * (L.qx + 4)), Z(sz * (L.qz + 4))); }
+  g.stroke();
+  // outer sidewalks: around the ring and along the two through-roads
+  g.fillStyle = pave;
+  rrect(g, X(-L.px), Z(-L.pz), 2 * L.px * ppu, 2 * L.pz * ppu, 0.3 * ppu); g.fill();
+  const swR = L.MR / 2 + L.SW;
+  g.fillRect(X(L.mx - swR), 0, 2 * swR * ppu, h);
+  g.fillRect(0, Z(L.mz - swR), w, 2 * swR * ppu);
+  // asphalt: ring road (its interior is then covered by the blocks) and the through-roads
+  g.fillStyle = asphP;
+  rrect(g, X(-L.ox), Z(-L.oz), 2 * L.ox * ppu, 2 * L.oz * ppu, 0.22 * ppu); g.fill();
+  g.fillRect(X(L.mx - L.MR / 2), 0, L.MR * ppu, h);
+  g.fillRect(0, Z(L.mz - L.MR / 2), w, L.MR * ppu);
+  // lane-centre wear on the asphalt
+  g.strokeStyle = 'rgba(30,30,32,0.16)'; g.lineWidth = 0.02 * ppu; g.setLineDash([]);
+  const rc = (L.ix + L.ox) / 2, rcz = (L.iz + L.oz) / 2;
+  for (const d of [-L.RW / 4, L.RW / 4]) { rrect(g, X(-rc - d), Z(-rcz - d), 2 * (rc + d) * ppu, 2 * (rcz + d) * ppu, 0.15 * ppu); g.stroke(); }
+  g.beginPath();
+  for (const d of [-L.MR / 4, L.MR / 4]) { g.moveTo(X(L.mx + d), 0); g.lineTo(X(L.mx + d), h); g.moveTo(0, Z(L.mz + d)); g.lineTo(w, Z(L.mz + d)); }
+  g.stroke();
+  // the four city blocks: paved, with grass courtyards in the empty lots
+  const blocks = D.quads.map(([xa, za, xb2, zb]) => [xa - L.SW, za - L.SW, xb2 + L.SW, zb + L.SW]);
+  for (const [xa, za, xb2, zb] of blocks) {
+    rrect(g, X(xa), Z(za), (xb2 - xa) * ppu, (zb - za) * ppu, 0.05 * ppu);
+    g.fillStyle = pave; g.fill();
+  }
+  g.fillStyle = 'rgba(70,66,60,0.08)';                // courtyards a touch darker than the sidewalks
+  for (const [xa, za, xb2, zb] of D.quads) g.fillRect(X(xa + 0.01), Z(za + 0.01), (xb2 - xa - 0.02) * ppu, (zb - za - 0.02) * ppu);
+  for (const [cx, cz] of D.lots) {
+    const s = D.LOT * 0.86;
+    rrect(g, X(cx - s / 2), Z(cz - s / 2), s * ppu, s * ppu, 0.04 * ppu);
+    g.fillStyle = grassP; g.fill();
+  }
+  // curbs: a light edge on the sidewalk and a dark gutter on the road side
+  const curb = (pathFn) => {
+    pathFn(); g.strokeStyle = 'rgba(40,40,42,0.55)'; g.lineWidth = Math.max(1, 0.012 * ppu); g.stroke();
+    pathFn(); g.strokeStyle = 'rgba(222,218,210,0.9)'; g.lineWidth = Math.max(0.7, 0.006 * ppu); g.stroke();
+  };
+  for (const [xa, za, xb2, zb] of blocks) curb(() => rrect(g, X(xa), Z(za), (xb2 - xa) * ppu, (zb - za) * ppu, 0.05 * ppu));
+  g.save();
+  // outer curb of the ring, interrupted where the through-roads leave it
+  g.beginPath(); g.rect(0, 0, w, h);
+  g.rect(X(L.mx + L.MR / 2), 0, -L.MR * ppu, h); g.rect(0, Z(L.mz + L.MR / 2), w, -L.MR * ppu);
+  g.clip('evenodd');
+  curb(() => rrect(g, X(-L.ox), Z(-L.oz), 2 * L.ox * ppu, 2 * L.oz * ppu, 0.22 * ppu));
+  g.restore();
+  g.save();
+  g.beginPath(); g.rect(0, 0, w, h); g.rect(X(-L.ox), Z(-L.oz), 2 * L.ox * ppu, 2 * L.oz * ppu); g.clip('evenodd');
+  g.beginPath();
+  for (const s of [-1, 1]) {
+    g.moveTo(X(L.mx + s * L.MR / 2), 0); g.lineTo(X(L.mx + s * L.MR / 2), h);
+    g.moveTo(0, Z(L.mz + s * L.MR / 2)); g.lineTo(w, Z(L.mz + s * L.MR / 2));
+  }
+  g.strokeStyle = 'rgba(222,218,210,0.85)'; g.lineWidth = Math.max(0.7, 0.006 * ppu); g.stroke();
+  g.restore();
+  // markings: yellow centre lines, zebra crossings
+  const lw = Math.max(1, 0.011 * ppu);
+  g.strokeStyle = 'rgba(232,186,52,0.9)'; g.lineWidth = lw;
+  rrect(g, X(-rc), Z(-rcz), 2 * rc * ppu, 2 * rcz * ppu, 0.16 * ppu); g.stroke();
+  g.beginPath();
+  const gapC = D.MAIN / 2 + 0.05;
+  g.moveTo(X(L.mx), Z(-L.bz)); g.lineTo(X(L.mx), Z(L.mz - gapC)); g.moveTo(X(L.mx), Z(L.mz + gapC)); g.lineTo(X(L.mx), Z(L.bz));
+  g.moveTo(X(-L.bx), Z(L.mz)); g.lineTo(X(L.mx - gapC), Z(L.mz)); g.moveTo(X(L.mx + gapC), Z(L.mz)); g.lineTo(X(L.bx), Z(L.mz));
+  g.moveTo(X(L.mx), Z(L.pz + 0.06)); g.lineTo(X(L.mx), h); g.moveTo(X(L.mx), Z(-L.pz - 0.06)); g.lineTo(X(L.mx), 0);
+  g.moveTo(X(L.px + 0.06), Z(L.mz)); g.lineTo(w, Z(L.mz)); g.moveTo(X(-L.px - 0.06), Z(L.mz)); g.lineTo(0, Z(L.mz));
+  g.stroke();
+  g.fillStyle = 'rgba(238,238,232,0.88)';
+  const zebra = (cx, cz, alongX, roadW, depth) => {
+    // stripes run along the road; laid out across it
+    const n = Math.floor(roadW / 0.024);
+    for (let i = 0; i < n; i++) {
+      const o = -roadW / 2 + (i + 0.5) * (roadW / n);
+      if (alongX) g.fillRect(X(cx - depth / 2), Z(cz + o - 0.006), depth * ppu, 0.012 * ppu);
+      else g.fillRect(X(cx + o - 0.006), Z(cz - depth / 2), 0.012 * ppu, depth * ppu);
+    }
+  };
+  for (const s of [-1, 1]) {
+    zebra(L.mx, s * (L.bz + L.SW / 2), false, L.MR, 0.05);
+    zebra(s * (L.bx + L.SW / 2), L.mz, true, L.MR, 0.05);
+    zebra(L.mx, s * (L.oz + L.SWO / 2), false, L.MR, 0.06);
+    zebra(s * (L.ox + L.SWO / 2), L.mz, true, L.MR, 0.06);
+    zebra(L.mx, L.mz + s * (D.MAIN / 2 - L.SW / 2), false, L.MR, 0.05);
+    zebra(L.mx + s * (D.MAIN / 2 - L.SW / 2), L.mz, true, L.MR, 0.05);
+  }
+  // ambient occlusion baked into the ground: building footprints, tree crowns, cars
+  g.save();
+  g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 0.06 * ppu; g.fillStyle = 'rgba(0,0,0,0.42)';
+  for (const b of B) g.fillRect(X(b.x - b.w / 2 + 0.005), Z(b.z - b.d / 2 + 0.005), (b.w - 0.01) * ppu, (b.d - 0.01) * ppu);
+  g.restore();
+  for (const [x, z, rr] of L.trees) {
+    const R = rr * 1.5 * ppu;
+    const gr = g.createRadialGradient(X(x), Z(z), 0, X(x), Z(z), R);
+    gr.addColorStop(0, 'rgba(0,0,0,0.34)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr; g.fillRect(X(x) - R, Z(z) - R, 2 * R, 2 * R);
+  }
+  g.save();
+  g.fillStyle = 'rgba(0,0,0,0.28)'; g.shadowColor = 'rgba(0,0,0,0.4)'; g.shadowBlur = 0.012 * ppu;
+  for (const [x, z, a] of L.cars) {
+    g.setTransform(Math.cos(a), -Math.sin(a), Math.sin(a), Math.cos(a), X(x), Z(z));
+    g.fillRect(-0.06 * ppu, -0.026 * ppu, 0.12 * ppu, 0.052 * ppu);
+  }
+  g.restore();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  // a few stains, for wear
+  for (let i = 0; i < 140; i++) {
+    const x = GR.x0 + rnd() * (GR.x1 - GR.x0), z = GR.z0 + rnd() * (GR.z1 - GR.z0), R = (0.03 + 0.1 * rnd()) * ppu;
+    const gr = g.createRadialGradient(X(x), Z(z), 0, X(x), Z(z), R);
+    gr.addColorStop(0, 'rgba(20,18,14,0.07)'); gr.addColorStop(1, 'rgba(20,18,14,0)');
+    g.fillStyle = gr; g.fillRect(X(x) - R, Z(z) - R, 2 * R, 2 * R);
+  }
+  return !!(imgs && imgs.grass && imgs.asphalt && imgs.concrete);
+}
+
+// The painted plan is deterministic, so it is painted once per resolution (in a worker when possible)
+// and kept for re-creation. Resolves with { image, flipY } for a texture.
+const planCache = new Map();
+function planData() {
+  return {
+    GR, L: PLAN, quads: CITY.quads, lots: CITY.lots, LOT: CITY.LOT, MAIN: CITY.MAIN,
+    foot: CITY.B.map((b) => ({ x: b.x, z: b.z, w: b.w, d: b.d })),
+  };
+}
+function paintPlanMain(w, imgs) {
+  const cv = document.createElement('canvas');
+  paintPlan(cv, w, imgs, planData(), (s) => { const c = document.createElement('canvas'); c.width = c.height = s; return c; });
+  return { image: cv, flipY: true };
+}
+function groundPlan(w, a) {
+  if (planCache.has(w)) return planCache.get(w);
+  const imgs = { asphalt: a.asphalt, grass: a.grass, concrete: a.concrete };
+  const bitmaps = [imgs.asphalt, imgs.grass, imgs.concrete].every((b) => !b || (typeof ImageBitmap !== 'undefined' && b instanceof ImageBitmap));
+  const p = (typeof Worker === 'function' && typeof OffscreenCanvas === 'function' && bitmaps
+    ? new Promise((resolve, reject) => {
+      const src = "'use strict';\nconst clamp = " + clamp.toString() + ";\nconst css = " + css.toString() + ";\n" +
+        rrect.toString() + '\n' + mulberry32.toString() + '\n' + paintPlan.toString() + '\n' +
+        'self.onmessage = async (e) => {\n' +
+        '  try {\n' +
+        '    const { w, imgs, D } = e.data;\n' +
+        '    const cv = new OffscreenCanvas(1, 1);\n' +
+        '    paintPlan(cv, w, imgs, D, (s) => new OffscreenCanvas(s, s));\n' +
+        "    const bmp = await createImageBitmap(cv, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });\n" +
+        '    self.postMessage({ bmp }, [bmp]);\n' +
+        '  } catch (err) { self.postMessage({ err: String(err && err.message || err) }); }\n' +
+        '};\n';
+      const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+      const wk = new Worker(url);
+      const end = () => { wk.terminate(); URL.revokeObjectURL(url); };
+      wk.onmessage = (e) => { end(); if (e.data && e.data.bmp) resolve({ image: e.data.bmp, flipY: false }); else reject(new Error(e.data && e.data.err)); };
+      wk.onerror = (e) => { end(); reject(e); };
+      wk.postMessage({ w, imgs, D: planData() });
+    }).catch((err) => { console.warn(LOG, 'worker painting failed; painting on the main thread.', err); return paintPlanMain(w, imgs); })
+    : Promise.resolve().then(() => paintPlanMain(w, imgs)));
+  planCache.set(w, p);
+  return p;
 }
 
 /* ── building shader: swaying, rising, windowed facades with parapets and rooftop plant ── */
@@ -935,7 +1167,7 @@ function mount(el, THREE, HDRLoader) {
   let sel = CITY.sel, hov = -1, hovA = 0;
   let tPhys = 0, physAcc = 0, xb = 0, vb = 0;
   let parX = 0, parY = 0, parTX = 0, parTY = 0;
-  let onScreen = false, near = false, docVisible = !document.hidden, lastT = 0;
+  let onScreen = false, near = false, inFar = true, docVisible = !document.hidden, lastT = 0;
   let stripDirty = true, lastStripI = -1;
   let W = 0, H = 0, dpr = 1, wide = true, sdpr = 1;
   let tierName = 'high', dprScale = 1, frameClock = 0;
@@ -986,175 +1218,6 @@ function mount(el, THREE, HDRLoader) {
     camera.updateProjectionMatrix();
   }
 
-  /* ground plan, painted once into a canvas (repainted when the textures arrive) */
-  const groundCv = document.createElement('canvas');
-  let groundRes = 0, groundTextured = false;
-  function paintGround(imgs) {
-    const w = groundRes, h = Math.round(w * (GR.z1 - GR.z0) / (GR.x1 - GR.x0));
-    groundCv.width = w; groundCv.height = h;
-    const g = groundCv.getContext('2d');
-    const ppu = w / (GR.x1 - GR.x0);
-    const X = (x) => (x - GR.x0) * ppu, Z = (z) => (z - GR.z0) * ppu;
-    const rnd = mulberry32(4242);
-    // texture swatches remapped to a target colour, sized to a world period
-    const swatch = (img, period, rgb, contrast) => {
-      const s = Math.max(8, Math.round(period * ppu));
-      const c = document.createElement('canvas'); c.width = c.height = s;
-      const x = c.getContext('2d');
-      if (img) {
-        x.drawImage(img, 0, 0, s, s);
-        const d = x.getImageData(0, 0, s, s), a = d.data, n = s * s;
-        const m = [0, 0, 0];
-        for (let i = 0; i < n; i++) { m[0] += a[i * 4]; m[1] += a[i * 4 + 1]; m[2] += a[i * 4 + 2]; }
-        m[0] /= n; m[1] /= n; m[2] /= n;
-        for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) a[i * 4 + k] = clamp(rgb[k] + (a[i * 4 + k] - m[k]) * contrast, 0, 255);
-        x.putImageData(d, 0, 0);
-      } else { x.fillStyle = css(rgb); x.fillRect(0, 0, s, s); }
-      return g.createPattern(c, 'repeat');
-    };
-    const grassP = swatch(imgs && imgs.grass, 1.1, [92, 112, 62], 1.0);
-    const asphP = swatch(imgs && imgs.asphalt, 0.8, [84, 86, 90], 3.2);
-    const pave = (() => {
-      // sidewalk: concrete swatch with a fine grid of paver joints
-      const s = Math.max(8, Math.round(0.5 * ppu));
-      const c = document.createElement('canvas'); c.width = c.height = s;
-      const x = c.getContext('2d');
-      x.fillStyle = swatch(imgs && imgs.concrete, 0.5, [176, 172, 164], 6); x.fillRect(0, 0, s, s);
-      const step = s / 10;
-      x.strokeStyle = 'rgba(70,66,60,0.22)'; x.lineWidth = Math.max(0.6, ppu / 160);
-      x.beginPath();
-      for (let i = 0; i <= 10; i++) { const v = Math.round(i * step) + 0.5; x.moveTo(v, 0); x.lineTo(v, s); x.moveTo(0, v); x.lineTo(s, v); }
-      x.stroke();
-      return g.createPattern(c, 'repeat');
-    })();
-    const L = PLAN;
-    // lawn
-    g.fillStyle = grassP; g.fillRect(0, 0, w, h);
-    const lawnTones = [[52, 74, 36], [128, 136, 76], [104, 98, 70], [70, 96, 46]];
-    for (let i = 0; i < 90; i++) {
-      const x = GR.x0 + rnd() * (GR.x1 - GR.x0), z = GR.z0 + rnd() * (GR.z1 - GR.z0), R = (0.3 + 1.3 * rnd()) * ppu;
-      const gr = g.createRadialGradient(X(x), Z(z), 0, X(x), Z(z), R);
-      const tcol = lawnTones[Math.floor(rnd() * lawnTones.length)];
-      gr.addColorStop(0, css(tcol, 0.1 + 0.12 * rnd())); gr.addColorStop(1, css(tcol, 0));
-      g.fillStyle = gr; g.fillRect(X(x) - R, Z(z) - R, 2 * R, 2 * R);
-    }
-    // park promenade and diagonal paths (gravel)
-    g.lineCap = 'round'; g.lineJoin = 'round';
-    g.strokeStyle = 'rgba(196,184,160,0.9)'; g.lineWidth = 0.05 * ppu;
-    rrect(g, X(-L.qx), Z(-L.qz), 2 * L.qx * ppu, 2 * L.qz * ppu, 0.4 * ppu); g.stroke();
-    g.beginPath();
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) { g.moveTo(X(sx * (L.qx - 0.1)), Z(sz * (L.qz - 0.1))); g.lineTo(X(sx * (L.qx + 4)), Z(sz * (L.qz + 4))); }
-    g.stroke();
-    // outer sidewalks: around the ring and along the two through-roads
-    g.fillStyle = pave;
-    rrect(g, X(-L.px), Z(-L.pz), 2 * L.px * ppu, 2 * L.pz * ppu, 0.3 * ppu); g.fill();
-    const swR = L.MR / 2 + L.SW;
-    g.fillRect(X(L.mx - swR), 0, 2 * swR * ppu, h);
-    g.fillRect(0, Z(L.mz - swR), w, 2 * swR * ppu);
-    // asphalt: ring road (its interior is then covered by the blocks) and the through-roads
-    g.fillStyle = asphP;
-    rrect(g, X(-L.ox), Z(-L.oz), 2 * L.ox * ppu, 2 * L.oz * ppu, 0.22 * ppu); g.fill();
-    g.fillRect(X(L.mx - L.MR / 2), 0, L.MR * ppu, h);
-    g.fillRect(0, Z(L.mz - L.MR / 2), w, L.MR * ppu);
-    // lane-centre wear on the asphalt
-    g.strokeStyle = 'rgba(30,30,32,0.16)'; g.lineWidth = 0.02 * ppu; g.setLineDash([]);
-    const rc = (L.ix + L.ox) / 2, rcz = (L.iz + L.oz) / 2;
-    for (const d of [-L.RW / 4, L.RW / 4]) { rrect(g, X(-rc - d), Z(-rcz - d), 2 * (rc + d) * ppu, 2 * (rcz + d) * ppu, 0.15 * ppu); g.stroke(); }
-    g.beginPath();
-    for (const d of [-L.MR / 4, L.MR / 4]) { g.moveTo(X(L.mx + d), 0); g.lineTo(X(L.mx + d), h); g.moveTo(0, Z(L.mz + d)); g.lineTo(w, Z(L.mz + d)); }
-    g.stroke();
-    // the four city blocks: paved, with grass courtyards in the empty lots
-    const blocks = CITY.quads.map(([xa, za, xb2, zb]) => [xa - L.SW, za - L.SW, xb2 + L.SW, zb + L.SW]);
-    for (const [xa, za, xb2, zb] of blocks) {
-      rrect(g, X(xa), Z(za), (xb2 - xa) * ppu, (zb - za) * ppu, 0.05 * ppu);
-      g.fillStyle = pave; g.fill();
-    }
-    g.fillStyle = 'rgba(70,66,60,0.08)';                // courtyards a touch darker than the sidewalks
-    for (const [xa, za, xb2, zb] of CITY.quads) g.fillRect(X(xa + 0.01), Z(za + 0.01), (xb2 - xa - 0.02) * ppu, (zb - za - 0.02) * ppu);
-    for (const [cx, cz] of CITY.lots) {
-      const s = CITY.LOT * 0.86;
-      rrect(g, X(cx - s / 2), Z(cz - s / 2), s * ppu, s * ppu, 0.04 * ppu);
-      g.fillStyle = grassP; g.fill();
-    }
-    // curbs: a light edge on the sidewalk and a dark gutter on the road side
-    const curb = (pathFn) => {
-      pathFn(); g.strokeStyle = 'rgba(40,40,42,0.55)'; g.lineWidth = Math.max(1, 0.012 * ppu); g.stroke();
-      pathFn(); g.strokeStyle = 'rgba(222,218,210,0.9)'; g.lineWidth = Math.max(0.7, 0.006 * ppu); g.stroke();
-    };
-    for (const [xa, za, xb2, zb] of blocks) curb(() => rrect(g, X(xa), Z(za), (xb2 - xa) * ppu, (zb - za) * ppu, 0.05 * ppu));
-    g.save();
-    // outer curb of the ring, interrupted where the through-roads leave it
-    g.beginPath(); g.rect(0, 0, w, h);
-    g.rect(X(L.mx + L.MR / 2), 0, -L.MR * ppu, h); g.rect(0, Z(L.mz + L.MR / 2), w, -L.MR * ppu);
-    g.clip('evenodd');
-    curb(() => rrect(g, X(-L.ox), Z(-L.oz), 2 * L.ox * ppu, 2 * L.oz * ppu, 0.22 * ppu));
-    g.restore();
-    g.save();
-    g.beginPath(); g.rect(0, 0, w, h); g.rect(X(-L.ox), Z(-L.oz), 2 * L.ox * ppu, 2 * L.oz * ppu); g.clip('evenodd');
-    g.beginPath();
-    for (const s of [-1, 1]) {
-      g.moveTo(X(L.mx + s * L.MR / 2), 0); g.lineTo(X(L.mx + s * L.MR / 2), h);
-      g.moveTo(0, Z(L.mz + s * L.MR / 2)); g.lineTo(w, Z(L.mz + s * L.MR / 2));
-    }
-    g.strokeStyle = 'rgba(222,218,210,0.85)'; g.lineWidth = Math.max(0.7, 0.006 * ppu); g.stroke();
-    g.restore();
-    // markings: yellow centre lines, zebra crossings
-    const lw = Math.max(1, 0.011 * ppu);
-    g.strokeStyle = 'rgba(232,186,52,0.9)'; g.lineWidth = lw;
-    rrect(g, X(-rc), Z(-rcz), 2 * rc * ppu, 2 * rcz * ppu, 0.16 * ppu); g.stroke();
-    g.beginPath();
-    const gapC = CITY.MAIN / 2 + 0.05;
-    g.moveTo(X(L.mx), Z(-L.bz)); g.lineTo(X(L.mx), Z(L.mz - gapC)); g.moveTo(X(L.mx), Z(L.mz + gapC)); g.lineTo(X(L.mx), Z(L.bz));
-    g.moveTo(X(-L.bx), Z(L.mz)); g.lineTo(X(L.mx - gapC), Z(L.mz)); g.moveTo(X(L.mx + gapC), Z(L.mz)); g.lineTo(X(L.bx), Z(L.mz));
-    g.moveTo(X(L.mx), Z(L.pz + 0.06)); g.lineTo(X(L.mx), h); g.moveTo(X(L.mx), Z(-L.pz - 0.06)); g.lineTo(X(L.mx), 0);
-    g.moveTo(X(L.px + 0.06), Z(L.mz)); g.lineTo(w, Z(L.mz)); g.moveTo(X(-L.px - 0.06), Z(L.mz)); g.lineTo(0, Z(L.mz));
-    g.stroke();
-    g.fillStyle = 'rgba(238,238,232,0.88)';
-    const zebra = (cx, cz, alongX, roadW, depth) => {
-      // stripes run along the road; laid out across it
-      const n = Math.floor(roadW / 0.024);
-      for (let i = 0; i < n; i++) {
-        const o = -roadW / 2 + (i + 0.5) * (roadW / n);
-        if (alongX) g.fillRect(X(cx - depth / 2), Z(cz + o - 0.006), depth * ppu, 0.012 * ppu);
-        else g.fillRect(X(cx + o - 0.006), Z(cz - depth / 2), 0.012 * ppu, depth * ppu);
-      }
-    };
-    for (const s of [-1, 1]) {
-      zebra(L.mx, s * (L.bz + L.SW / 2), false, L.MR, 0.05);
-      zebra(s * (L.bx + L.SW / 2), L.mz, true, L.MR, 0.05);
-      zebra(L.mx, s * (L.oz + L.SWO / 2), false, L.MR, 0.06);
-      zebra(s * (L.ox + L.SWO / 2), L.mz, true, L.MR, 0.06);
-      zebra(L.mx, L.mz + s * (CITY.MAIN / 2 - L.SW / 2), false, L.MR, 0.05);
-      zebra(L.mx + s * (CITY.MAIN / 2 - L.SW / 2), L.mz, true, L.MR, 0.05);
-    }
-    // ambient occlusion baked into the ground: building footprints, tree crowns, cars
-    g.save();
-    g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 0.06 * ppu; g.fillStyle = 'rgba(0,0,0,0.42)';
-    for (const b of B) g.fillRect(X(b.x - b.w / 2 + 0.005), Z(b.z - b.d / 2 + 0.005), (b.w - 0.01) * ppu, (b.d - 0.01) * ppu);
-    g.restore();
-    for (const [x, z, rr] of PLAN.trees) {
-      const R = rr * 1.5 * ppu;
-      const gr = g.createRadialGradient(X(x), Z(z), 0, X(x), Z(z), R);
-      gr.addColorStop(0, 'rgba(0,0,0,0.34)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = gr; g.fillRect(X(x) - R, Z(z) - R, 2 * R, 2 * R);
-    }
-    g.save();
-    g.fillStyle = 'rgba(0,0,0,0.28)'; g.shadowColor = 'rgba(0,0,0,0.4)'; g.shadowBlur = 0.012 * ppu;
-    for (const [x, z, a] of PLAN.cars) {
-      g.setTransform(Math.cos(a), -Math.sin(a), Math.sin(a), Math.cos(a), X(x), Z(z));
-      g.fillRect(-0.06 * ppu, -0.026 * ppu, 0.12 * ppu, 0.052 * ppu);
-    }
-    g.restore();
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    // a few stains, for wear
-    for (let i = 0; i < 140; i++) {
-      const x = GR.x0 + rnd() * (GR.x1 - GR.x0), z = GR.z0 + rnd() * (GR.z1 - GR.z0), R = (0.03 + 0.1 * rnd()) * ppu;
-      const gr = g.createRadialGradient(X(x), Z(z), 0, X(x), Z(z), R);
-      gr.addColorStop(0, 'rgba(20,18,14,0.07)'); gr.addColorStop(1, 'rgba(20,18,14,0)');
-      g.fillStyle = gr; g.fillRect(X(x) - R, Z(z) - R, 2 * R, 2 * R);
-    }
-    groundTextured = !!(imgs && imgs.grass && imgs.asphalt && imgs.concrete);
-  }
   const ringCv = document.createElement('canvas');
   {
     const s = 256; ringCv.width = ringCv.height = s;
@@ -1164,25 +1227,55 @@ function mount(el, THREE, HDRLoader) {
     g.shadowBlur = 0; g.lineWidth = 3.5; g.stroke();
   }
 
-  /* assets */
-  let assets = null;
-  loadAssets(THREE, HDRLoader).then((a) => {
-    if (dead) return;
-    assets = a;
-    if (groundRes) paintGround(assets);
-    if (gl) { gl.applyAssets(); renderNow(); }
-  });
+  /* assets: start fetching now; network and image decode stay off the main thread */
+  loadAssets();
 
   /* ── WebGL layer: built on approach, released when far ── */
-  let gl = null, releasing = false, lossTimes = [];
+  let gl = null, releasing = false, lossTimes = [], building = false;
   const iArr = new Float32Array(N * 12);
+  const ABORT = { abort: true };
 
-  function createGL() {
+  // Resolves once the GPU has finished everything submitted so far (a WebGL2 fence, polled without
+  // blocking), so this figure's warm-up never overlaps the next figure's setup in the GPU process.
+  const gpuIdle = (renderer) => new Promise((resolve) => {
+    const g = renderer.getContext();
+    if (!g || typeof g.fenceSync !== 'function' || g.isContextLost()) { resolve(); return; }
+    const sync = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) { resolve(); return; }
+    g.flush();
+    const t0 = performance.now();
+    (function poll() {
+      if (g.isContextLost() || performance.now() - t0 > 3000 || g.getSyncParameter(sync, g.SYNC_STATUS) === g.SIGNALED) {
+        if (!g.isContextLost()) g.deleteSync(sync);
+        resolve();
+      } else setTimeout(poll, 4);
+    })();
+  });
+
+  // Each await is a chunk boundary: give the browser the main thread, then stop if the figure was
+  // torn down, scrolled far away, or lost its context while waiting.
+  async function buildGL(a, plan) {
     const canvas = document.createElement('canvas');
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: false, powerPreference: 'high-performance' });
     if (!renderer.getContext()) throw new Error('no WebGL context');
-    try { return buildScene(canvas, renderer); }
-    catch (err) { try { renderer.dispose(); renderer.forceContextLoss(); } catch (e) { /* ignore */ } throw err; }
+    const step = async () => {
+      await yieldToMain();
+      if (dead || !inFar || renderer.getContext().isContextLost()) throw ABORT;
+    };
+    let g = null;
+    try {
+      await step();
+      g = buildScene(canvas, renderer, a, plan);
+      await step();
+      sizeGL(g);
+      await step();
+      await g.prepare(step);
+      return g;
+    } catch (err) {
+      if (g) g.dispose();
+      else { try { renderer.dispose(); renderer.forceContextLoss(); } catch (e) { /* ignore */ } }
+      throw err;
+    }
   }
 
   function makePost(renderer, keep) {
@@ -1286,10 +1379,21 @@ function mount(el, THREE, HDRLoader) {
       fu.uTime.value = o.time; fu.uGrain.value = o.grain; fu.uRes.value.set(w, h);
       run(M.fin, null);
     }
-    return { setSize, render, dispose: freeRT };
+    // compile every pass ahead of the first frame, one per chunk, with the target state it renders with
+    async function compile(step, waitCompile) {
+      const order = [['ao', RT.ao], ['aoBlur', RT.aoB], ['comp', RT.a], ['dof', RT.b], ['down', RT.bloom[0] || RT.a], ['blur', RT.bloom[1] || RT.a], ['fin', null]];
+      for (const [k, target] of order) {
+        quad.material = M[k];
+        renderer.setRenderTarget(target);
+        await waitCompile(renderer.compileAsync(quad, fsCam));
+        await step();
+      }
+      renderer.setRenderTarget(null);
+    }
+    return { setSize, render, compile, sceneTarget: () => (RT ? RT.scene : null), dispose: freeRT };
   }
 
-  function buildScene(canvas, renderer) {
+  function buildScene(canvas, renderer, a, plan) {
     let shaderFailed = false;
     renderer.debug.onShaderError = (g, prog, vs, fs) => {
       shaderFailed = true;
@@ -1335,7 +1439,7 @@ function mount(el, THREE, HDRLoader) {
     const world = new THREE.Group();
     scene.add(world);
 
-    // textures (placeholders until the files arrive)
+    // textures (a flat placeholder where a file failed to load)
     const white = keep(new THREE.DataTexture(new Uint8Array([188, 188, 188, 255]), 1, 1));
     white.needsUpdate = true;
     const U = (v) => ({ value: v });
@@ -1345,11 +1449,29 @@ function mount(el, THREE, HDRLoader) {
     };
     const bU = { uStorey: U(STOREY), uNone: U(new THREE.Vector3(...RAMP_LIN[0])), uConc: U(white), uConcMean: U(188 / 255) };
 
+    const uploads = [];                                 // uploaded one per chunk in prepare()
+    const mkTex = (src, srgb, repeat) => {
+      const t = keep(new THREE.Texture(src.image));
+      t.flipY = src.flipY;
+      t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = aniso; t.needsUpdate = true;
+      uploads.push(t);
+      return t;
+    };
+    if (a.concreteGL) {
+      const t = mkTex(a.concreteGL, false, true);
+      bU.uConc.value = t; gU.uDetail.value = t; bU.uConcMean.value = 184.5 / 255; gU.uDetailMean.value = 184.5 / 255;
+    }
+    if (a.grassGL) {
+      gU.uGrass.value = mkTex(a.grassGL, true, true);
+      // lawn outside the painted plan: the tile's mean (linear 0.124, 0.159, 0.034) mapped to the painted lawn
+      const tgt = C3([92, 112, 62]);
+      gU.uParkTint.value.set(tgt.r / 0.1243, tgt.g / 0.1592, tgt.b / 0.0342);
+    }
+
     // ground: one large plane; painted plan inside GR, lawn outside
-    if (!groundRes) { groundRes = TIERS[tierName].ground; paintGround(assets); }
-    const gtex = keep(new THREE.CanvasTexture(groundCv));
-    gtex.colorSpace = THREE.SRGBColorSpace;
-    gtex.anisotropy = aniso;
+    const gtex = mkTex(plan, true, false);
     gU.uLayout.value = gtex;
     const ggeo = keep(new THREE.PlaneGeometry(90, 90));
     ggeo.rotateX(-Math.PI / 2);
@@ -1458,6 +1580,7 @@ function mount(el, THREE, HDRLoader) {
 
     // highlight: a glowing outline on the ground around the selected (and the hovered) building
     const rtex = keep(new THREE.CanvasTexture(ringCv));
+    uploads.push(rtex);
     const ringMat = (op) => {
       const m = keep(new THREE.MeshBasicMaterial({ map: rtex, color: 0xffffff, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
       m.toneMapped = false;
@@ -1473,39 +1596,62 @@ function mount(el, THREE, HDRLoader) {
     let post = null;
     try { post = makePost(renderer, keep); } catch (err) { console.warn(LOG, 'post-processing unavailable; rendering directly.', err); post = null; }
     let envRT = null;
-    const own = [];                                     // textures made from the shared images
-    function applyAssets() {
-      if (!assets) return;
-      const mk = (img, srgb) => {
-        const t = new THREE.Texture(img);
-        t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-        t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; t.needsUpdate = true;
-        own.push(t);
-        return t;
-      };
-      if (assets.concrete && bU.uConc.value === white) {
-        const t = mk(assets.concrete, false);
-        bU.uConc.value = t; gU.uDetail.value = t; bU.uConcMean.value = 184.5 / 255; gU.uDetailMean.value = 184.5 / 255;
-      }
-      if (assets.grass && gU.uGrass.value === white) {
-        gU.uGrass.value = mk(assets.grass, true);
-        // lawn outside the painted plan: the tile's mean (linear 0.124, 0.159, 0.034) mapped to the painted lawn
-        const tgt = C3([92, 112, 62]);
-        gU.uParkTint.value.set(tgt.r / 0.1243, tgt.g / 0.1592, tgt.b / 0.0342);
-      }
-      if (groundTextured) gtex.needsUpdate = true;
-      if (assets.hdr && !envRT) {
+    // Resolves when the program is ready, or gives up waiting (the first frame then finishes the job).
+    const waitCompile = (p) => new Promise((resolve, reject) => {
+      const t0 = performance.now();
+      let settled = false;
+      p.then(() => { settled = true; resolve(); }, () => { settled = true; resolve(); });
+      (function watch() {
+        if (settled) return;
+        if (dead || renderer.getContext().isContextLost()) { settled = true; reject(ABORT); return; }
+        if (performance.now() - t0 > 8000) { settled = true; resolve(); return; }
+        setTimeout(watch, 50);
+      })();
+    });
+    async function prepare(step) {
+      // environment: HDR parse, then PMREM (its shaders first, then the convolution)
+      const hd = parseHDR(THREE, HDRLoader, a.hdrBuf);
+      await step();
+      if (hd) {
         try {
           const pm = new THREE.PMREMGenerator(renderer);
-          envRT = pm.fromEquirectangular(assets.hdr);
+          pm.compileEquirectangularShader();
+          await step();
+          const tex = new THREE.DataTexture(hd.data, hd.width, hd.height, THREE.RGBAFormat, hd.type);
+          tex.colorSpace = THREE.LinearSRGBColorSpace;
+          tex.minFilter = tex.magFilter = THREE.LinearFilter;
+          tex.generateMipmaps = false; tex.flipY = true; tex.needsUpdate = true;
+          envRT = pm.fromEquirectangular(tex);
           pm.dispose();
-          assets.hdr.dispose();                           // GPU copy only; the data stays for a rebuild
+          tex.dispose();
           scene.environment = envRT.texture;
           hemi.visible = false;
-        } catch (err) { console.warn(LOG, 'environment map failed', err); }
+        } catch (err) { if (err === ABORT) throw err; console.warn(LOG, 'environment map failed', err); }
+        await step();
       }
+      // texture uploads, one per chunk
+      for (const t of uploads) { renderer.initTexture(t); await step(); }
+      // scene shaders compile in parallel off the main thread, one object per chunk, against the target
+      // they render into and with the scene's lights, fog and environment
+      for (const obj of [ground, mesh, crowns, trunks, cars, ring]) {
+        renderer.setRenderTarget(post ? post.sceneTarget() : null);
+        await waitCompile(renderer.compileAsync(obj, camera, scene));
+        renderer.setRenderTarget(null);
+        await step();
+      }
+      if (post) await post.compile(step, waitCompile);
+      // first frame in two parts: the scene pass (shadow map, depth programs, multisampled target), then
+      // the post chain (its targets are allocated on first use)
+      renderer.setRenderTarget(post ? post.sceneTarget() : null);
+      renderer.clear();
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      await step();
+      draw(camera, 0);
+      await step();
+      await gpuIdle(renderer);
+      await step();
     }
-    applyAssets();
 
     const onLost = (e) => {
       e.preventDefault();
@@ -1540,9 +1686,8 @@ function mount(el, THREE, HDRLoader) {
       }
     }
 
-    el.insertBefore(canvas, poster.nextSibling);
     return {
-      renderer, canvas, scene, world, mesh, ib, key, ring, hring, post, draw, applyAssets,
+      renderer, canvas, scene, world, mesh, ib, key, ring, hring, post, draw, prepare,
       get failed() { return shaderFailed; },
       setTier(t) {
         if (key.shadow.mapSize.x !== t.shadow) {
@@ -1554,7 +1699,6 @@ function mount(el, THREE, HDRLoader) {
         canvas.removeEventListener('webglcontextlost', onLost);
         if (post) post.dispose();
         if (envRT) envRT.dispose();
-        own.forEach((t) => t.dispose());
         disposables.forEach((d) => { try { d.dispose(); } catch (e) { /* ignore */ } });
         if (key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; }
         try { renderer.dispose(); } catch (e) { /* ignore */ }
@@ -1565,34 +1709,53 @@ function mount(el, THREE, HDRLoader) {
   }
 
   const bufSize = new THREE.Vector2();
-  function sizeGL() {
-    if (!gl || !W) return;
+  function sizeGL(g = gl) {
+    if (!g || !W) return;
     const tier = TIERS[tierName];
-    gl.renderer.setPixelRatio(dpr * dprScale);
-    gl.renderer.setSize(W, H, false);
-    gl.setTier(tier);
-    if (gl.post) {
-      gl.renderer.getDrawingBufferSize(bufSize);
-      gl.post.setSize(bufSize.x, bufSize.y, tier);
+    g.renderer.setPixelRatio(dpr * dprScale);
+    g.renderer.setSize(W, H, false);
+    g.setTier(tier);
+    if (g.post) {
+      g.renderer.getDrawingBufferSize(bufSize);
+      g.post.setSize(bufSize.x, bufSize.y, tier);
     }
   }
 
-  function ensureGL() {
-    if (gl || dead) return;
+  // Builds the WebGL layer without long main-thread tasks: assets and the street plan are prepared off
+  // the main thread first, then the build waits for this figure's turn in the shared scheduler.
+  async function ensureGL() {
+    if (gl || dead || building) return;
+    building = true;
+    let done = null, g = null;
     try {
-      gl = createGL();
+      const a = await loadAssets();
+      if (dead || !inFar) return;
+      const plan = await groundPlan(TIERS[tierName].ground, a);
+      if (dead || !inFar) return;
+      done = await slot(el);
+      if (dead || !inFar || gl) return;
+      g = await buildGL(a, plan);
+      if (g.failed) { g.dispose(); g = null; console.warn(LOG, 'shaders failed; showing the 2D figure.'); fallback(el); return; }
+      // the warm-up frame (shadow pass and every post pass) ran off-page inside buildGL; now swap the
+      // canvas in for the poster and draw the first frame in the same task
+      gl = g;
+      el.insertBefore(g.canvas, poster.nextSibling);
+      sizeGL();
+      updateCanvasLabel(true);
+      renderNow();
+      poster.style.visibility = 'hidden';
+      kick();
+      // hold the scheduler slot until the GPU has finished the warm-up and this first frame
+      await gpuIdle(g.renderer);
     } catch (err) {
-      console.warn(LOG, 'could not create a WebGL context; showing the 2D figure.', err);
+      if (err === ABORT) return;
+      console.warn(LOG, 'could not create the WebGL figure; showing the 2D figure.', err);
       gl = null;
       fallback(el);
-      return;
+    } finally {
+      building = false;
+      if (done) done();
     }
-    sizeGL();
-    updateCanvasLabel(true);
-    renderNow();
-    if (gl.failed) { console.warn(LOG, 'shaders failed; showing the 2D figure.'); fallback(el); return; }
-    poster.style.visibility = 'hidden';
-    kick();
   }
 
   function releaseGL(snapshot) {
@@ -2174,12 +2337,14 @@ function mount(el, THREE, HDRLoader) {
   resize();
 
   if ('IntersectionObserver' in window) {
+    // GPU budget: start setup (through the scheduler) within ~1.5 viewports, release beyond ~2
     const nearIO = new IntersectionObserver((es) => {
       near = es[es.length - 1].isIntersecting;
       if (near) ensureGL();
-    }, { rootMargin: '100% 0px' });
+    }, { rootMargin: '150% 0px' });
     const farIO = new IntersectionObserver((es) => {
-      if (!es[es.length - 1].isIntersecting) releaseGL(true);
+      inFar = es[es.length - 1].isIntersecting;
+      if (!inFar) releaseGL(true);
     }, { rootMargin: '200% 0px' });
     const visIO = new IntersectionObserver((es) => {
       const e = es[es.length - 1];

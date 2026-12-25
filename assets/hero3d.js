@@ -6,16 +6,24 @@
    Progressive enhancement: the SVG illustration (svg.scene) stays in the page as poster and fallback.
    This module only takes over when <html> has .webgl, after load, when the browser is idle; the SVG
    fades out once the first 3D frame is on screen. Rendering pauses offscreen and in hidden tabs, and
-   visitors who prefer reduced motion get a single still frame. */
+   visitors who prefer reduced motion get a single still frame.
+
+   Setup (and its rebuild after a GPU release) waits its turn with the research figures and runs in
+   short chunks with a yield between them (assets/fx/fx-sched.js), shaders compile without blocking,
+   so the page never freezes while the hero builds. */
+
+import { slot, yieldToMain } from './fx/fx-sched.js';
 
 const NARROW_Q = '(max-width: 760px), (orientation: portrait) and (max-width: 1100px)';
 const root = document.documentElement;
 const hero = document.querySelector('.hero');
 const poster = hero && hero.querySelector('svg.scene');
 
+let releaseSetupSlot = null;   // fx-sched turn held while the first frame is built
 if (hero && poster && root.classList.contains('webgl')) {
   const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 2500 }) : setTimeout(fn, 200));
   const go = () => idle(() => boot().catch((err) => {
+    if (releaseSetupSlot) { releaseSetupSlot(); releaseSetupSlot = null; }
     console.warn('[hero3d] keeping the illustration:', err);
     hero.classList.remove('is-3d');
     hero.querySelector('.hero3d')?.remove();
@@ -59,6 +67,8 @@ async function boot() {
   stage.className = 'hero3d';
   stage.setAttribute('aria-hidden', 'true');
   poster.after(stage);
+  releaseSetupSlot = await slot(stage);   // nearest the viewport, so normally first
+  const chunk = () => yieldToMain();   // between setup chunks: each stays well under 40 ms
 
   // The renderer and its canvas are made again by restore() when the hero comes back near the screen
   // after release() gave the context up (see the end of boot()).
@@ -146,6 +156,8 @@ async function boot() {
     };
   })();
 
+  await chunk();
+
   /* ── Sky: gradient, moon glow, a whisper of city light on the left ── */
   const sky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, toneMapped: false,
@@ -212,6 +224,8 @@ async function boot() {
     return p;
   })();
 
+  await chunk();
+
   /* ── The Moon: a billboard with a painted face (the maria roughly where they really are) ── */
   const moon = (() => {
     const S = 256, c = document.createElement('canvas');
@@ -265,6 +279,8 @@ async function boot() {
     scene.add(m);
     return m;
   })();
+
+  await chunk();
 
   /* ── Far coast: mountains, hills, the city across the bay, shipyard cranes ── */
   const n1 = (() => { const g = Array.from({ length: 512 }, R); return (x) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return g[i & 511] + (g[(i + 1) & 511] - g[i & 511]) * u; }; })();
@@ -375,6 +391,8 @@ async function boot() {
     return [make(false), make(true)];
   })();
 
+  await chunk();
+
   /* ── Sea: dark water with a glittering moon path ── */
   const sea = (() => {
     const g = new THREE.PlaneGeometry(5000, 2600).rotateX(-Math.PI / 2).translate(0, -0.55, -13 - 1300);
@@ -421,6 +439,8 @@ async function boot() {
     return m;
   })();
 
+  await chunk();
+
   /* ── Snow field: drifts, a ploughed pad round the slab, the shore ── */
   const towers = [[-TX, -TZ], [TX, -TZ], [-TX, TZ], [TX, TZ]];
   const cA = Math.cos(AZ), sA = Math.sin(AZ);
@@ -436,11 +456,14 @@ async function boot() {
   {
     const g = new THREE.PlaneGeometry(130, 62, 120, 56).rotateX(-Math.PI / 2).translate(0, 0, 13);
     const p = g.attributes.position, col = new Float32Array(p.count * 3);
-    for (let i = 0; i < p.count; i++) {
-      const lx = p.getX(i), lz = p.getZ(i);
-      p.setY(i, groundH(lx * cA + lz * sA, -lx * sA + lz * cA, lx, lz));
-      const k = 1 - 0.62 * smooth(-13, -15.6, lz);   // wet dark rock at the waterline
-      col.set([k * 0.97, k * 0.985, k], i * 3);
+    for (let i0 = 0; i0 < p.count; i0 += 3600) {   // in slices, a chunk each
+      for (let i = i0, n = Math.min(p.count, i0 + 3600); i < n; i++) {
+        const lx = p.getX(i), lz = p.getZ(i);
+        p.setY(i, groundH(lx * cA + lz * sA, -lx * sA + lz * cA, lx, lz));
+        const k = 1 - 0.62 * smooth(-13, -15.6, lz);   // wet dark rock at the waterline
+        col[i * 3] = k * 0.97; col[i * 3 + 1] = k * 0.985; col[i * 3 + 2] = k;
+      }
+      await chunk();
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     g.computeVertexNormals();
@@ -466,6 +489,8 @@ async function boot() {
     mat.customProgramCacheKey = () => 'sssm-snowfield';
     env.add(mesh(g, mat, { cast: false, receive: true }));
   }
+
+  await chunk();
 
   // The concrete slab the dome is printed on.
   scene.add(mesh(new THREE.CylinderGeometry(2.42, 2.5, 0.2, 72).translate(0, -0.1, 0),
@@ -555,6 +580,8 @@ async function boot() {
     return g;
   })();
 
+  await chunk();
+
   const DOME_VERT_PARS = /* glsl */ `
     attribute vec3 aOff; attribute float aT; attribute float aL;
     uniform float uClock, uHeat, uTaper; uniform vec3 uHead;
@@ -631,6 +658,8 @@ async function boot() {
   old.mesh.visible = false;
   cur.mesh.renderOrder = 1;
   old.u.uClock.value = 1e6;   // a finished dome, waiting for its turn to dissolve
+
+  await chunk();
 
   /* ── The gantry printer ───────────────────────────────────── */
   const steel = new THREE.MeshStandardMaterial({ color: 0x66788a, roughness: 0.5, metalness: 0.35 });
@@ -753,6 +782,8 @@ async function boot() {
     };
   })();
 
+  await chunk();
+
   /* ── Light ────────────────────────────────────────────────── */
   scene.add(new THREE.HemisphereLight(0x3a5878, 0xc9d6e1, 0.45));
   const moonLight = new THREE.DirectionalLight(0xbcd0e8, 1.6);
@@ -814,6 +845,8 @@ async function boot() {
     m.renderOrder = 600;
     scene.add(m);
   });
+
+  await chunk();
 
   /* ── Glows: lamps, nozzle, the hot bead, fairy lights, aviation lights (one draw call) ── */
   const GMAX = 96;
@@ -979,6 +1012,8 @@ async function boot() {
   })();
   const snowU = snow.material.uniforms;
 
+  await chunk();
+
   /* ── Grade: the dark gradient behind the copy (as .hero::before) and the bottom fade, drawn in the
         canvas so the snow can fall over it ── */
   const grade = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
@@ -1009,10 +1044,15 @@ async function boot() {
   grade.renderOrder = 900;
   scene.add(grade);
 
+  await chunk();
+
   /* ── A little environment light for the metal and the wet bead (rendered on the GPU, so made
         again with each renderer) ── */
+  // Its shaders (the little scene's and the generator's own filters, built in a dry run with the
+  // generator's draw call stubbed) compile for a render target without blocking before it renders.
+  // If three's internals ever change, they simply compile on first use as before.
   let envRT = null;
-  const makeEnv = () => {
+  const makeEnv = async (alive = () => true) => {
     const pm = new THREE.PMREMGenerator(renderer);
     const envScene = new THREE.Scene();
     const s = new THREE.Mesh(sky.geometry, sky.material.clone());
@@ -1023,13 +1063,53 @@ async function boot() {
     const floor = new THREE.Mesh(new THREE.CircleGeometry(95, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x8fa3b5 }));
     floor.position.y = -2;
     envScene.add(s, warm, floor);
-    envRT = pm.fromScene(envScene, 0.04, 0.1, 400);
+    const rt = new THREE.WebGLRenderTarget(1, 1), cg = pm._cubeMapGenerator;
+    const ok = cg && typeof cg.render === 'function' && typeof pm._applyPMREM === 'function' && typeof pm._blur === 'function';
+    const pending = [];
+    renderer.setRenderTarget(rt);
+    try {
+      if (ok) {
+        const draw = cg.render;
+        cg.render = () => {};
+        try {
+          pm._setSize(256);
+          pm._getSourceTarget(true);
+          const dry = pm._allocateTarget();
+          pm._blur(dry, 0.04);
+          pm._applyPMREM(dry);
+          dry.dispose();
+        } finally { cg.render = draw; }
+        [pm._blurMaterial, pm._ggxMaterial, pm._integrationMaterial].forEach((m) => {
+          if (!m) return;
+          cg._boxMesh.material = m;
+          pending.push(renderer.compileAsync(cg._boxMesh, cg._cubeCamera.children[0]));
+        });
+      }
+      pending.push(renderer.compileAsync(envScene, camera));
+    } catch (_) { /* compiles on first use instead */ }
+    renderer.setRenderTarget(null);
+    rt.dispose();
+    await Promise.race([Promise.all(pending), new Promise((r) => setTimeout(r, 3000))]);
+    await chunk();
+    if (!alive() || !renderer) { pm.dispose(); return; }
+    // The scene is captured now; the filter draws are queued (with their uniforms) and replayed two at a
+    // time, a chunk each, so filtering is not one long task.
+    const queue = [], draw = ok ? cg.render : null;
+    if (draw) cg.render = (t, lod, m) => queue.push([t, lod, m, Object.entries(m.uniforms).map(([k, u]) => [k, u.value])]);
+    try { envRT = pm.fromScene(envScene, 0.04, 0.1, 400); } finally { if (draw) cg.render = draw; }
+    for (let i = 0; i < queue.length; i++) {
+      if (i % 2 === 0) { await chunk(); if (!alive() || !renderer) { pm.dispose(); return; } }
+      const [t, lod, m, vals] = queue[i];
+      vals.forEach(([k, v]) => { m.uniforms[k].value = v; });
+      draw.call(cg, t, lod, m);
+    }
     scene.environment = envRT.texture;
     scene.environmentIntensity = 0.5;
     pm.dispose();
     [s.material, warm.geometry, warm.material, floor.geometry, floor.material].forEach((x) => x.dispose());
   };
-  makeEnv();
+  await makeEnv();
+  await chunk();
 
   /* ── Print timeline ───────────────────────────────────────── */
   const pathPoint = (c, out) => {   // the bead centreline at print time c (and the hop between layers)
@@ -1293,23 +1373,72 @@ async function boot() {
   canvas.addEventListener('webglcontextlost', onLost);
   canvas.addEventListener('webglcontextrestored', onRestored);
 
-  // First frame: compile shaders (in parallel where the driver allows), draw, then cross-fade.
+  // The shadow pass would compile its own shaders on the first frame (and block). Build them ahead,
+  // without blocking, on stand-ins that ask for exactly the same programs: copies of the lights in a
+  // bare scene (the pass draws with no fog or environment), a geometry with normals, back faces (how
+  // the pass draws front-faced casters) and a render target bound. The stand-ins stay alive until the
+  // first frame has taken the programs over.
+  let shadowProxies = null;
+  const precompile = async () => {
+    await renderer.compileAsync(scene, camera);   // off the main thread where the driver allows
+    if (!shadowProxies) {
+      const tri = new THREE.BufferGeometry();
+      tri.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+      tri.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+      shadowProxies = new THREE.Scene();
+      scene.traverse((o) => { if (o.isLight) shadowProxies.add(o.clone()); });
+      shadowProxies.add(new THREE.Mesh(tri, new THREE.MeshDepthMaterial({ side: THREE.BackSide })));
+      domes.forEach((d) => { d.mesh.customDepthMaterial.side = THREE.BackSide; shadowProxies.add(new THREE.Mesh(tri, d.mesh.customDepthMaterial)); });
+    }
+    await chunk();
+    const rt = new THREE.WebGLRenderTarget(1, 1);
+    renderer.setRenderTarget(rt);
+    await renderer.compileAsync(shadowProxies, camera);
+    if (renderer) renderer.setRenderTarget(null);
+    rt.dispose();
+  };
+  // Draw the scene once in thirds (to the canvas, still invisible; lights always on, so the programs
+  // are the real ones), a chunk each: geometry uploads and first draws stay out of the first frame.
+  const warmUp = async (alive) => {
+    const kids = scene.children.slice(), shown = kids.map((o) => o.visible);
+    const lit = kids.map((o) => { let l = false; o.traverse((c) => { if (c.isLight) l = true; }); return l; });
+    for (let part = 0; part < 3; part++) {
+      if (!alive()) return;
+      kids.forEach((o, i) => { o.visible = shown[i] && (lit[i] || i % 3 === part); });
+      renderer.render(scene, camera);
+      kids.forEach((o, i) => { o.visible = shown[i]; });
+      await chunk();
+    }
+  };
+  const dropShadowProxies = () => {
+    if (!shadowProxies) return;
+    const m = shadowProxies.children.find((o) => o.isMesh);
+    m.geometry.dispose(); m.material.dispose();
+    shadowProxies = null;
+  };
+
+  // First frame: compile shaders, draw, then cross-fade.
   if (reduce.matches) tl.clock = tl.heat = PRINT_END * 0.72;
   resize();
   update(0, 0);
-  await renderer.compileAsync(scene, camera);
+  await chunk();
+  await precompile();
+  await chunk();
+  await warmUp(() => true);
   still();
+  dropShadowProxies();
   await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 120); });   // presented (or a background tab)
   started = true;
   hero.classList.add('is-3d');
   sync();
+  releaseSetupSlot(); releaseSetupSlot = null;
 
   /* ── Give the context back far off screen ──────────────────── */
   // Phones cap live WebGL contexts and drop the oldest (the research figures need theirs), so the
   // context is released while the hero is more than ~2 viewports away and made again within ~1.
   // Everything the scene is (timeline, domes, particles, snow) stays; a 2D snapshot of the last frame
   // holds the stage meanwhile, and a new canvas replaces it only once its first frame is drawn.
-  let snap = null, gen = 0, failed = false;
+  let snap = null, gen = 0, failed = false, freeing = null;
   const freeGPU = () => {
     const all = new Set();
     scene.traverse((o) => {
@@ -1325,8 +1454,9 @@ async function boot() {
     if (envRT) { envRT.dispose(); envRT = null; scene.environment = null; }
   };
   const release = () => {
-    if (!renderer || failed) return;
-    gen++;                                        // cancels a restore still compiling
+    if (failed) return;
+    gen++;                                        // cancels a restore still waiting or compiling
+    if (!renderer) return;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     const cv = canvas, r = renderer;
     if (live && !lost && !r.getContext().isContextLost()) {
@@ -1339,34 +1469,52 @@ async function boot() {
     live = false;
     cv.removeEventListener('webglcontextlost', onLost);
     cv.removeEventListener('webglcontextrestored', onRestored);
-    freeGPU();
-    try { r.dispose(); r.forceContextLoss(); } catch (_) { /* ignore */ }
     renderer = canvas = null;
+    // the snapshot had to be taken in this task; the teardown can wait for the next one
+    freeing = yieldToMain().then(() => {
+      freeGPU();
+      try { r.dispose(); r.forceContextLoss(); } catch (_) { /* ignore */ }
+      freeing = null;
+    });
   };
   const restore = async () => {
     if (renderer || failed) return;
     const my = ++gen;
+    const done = await slot(stage);               // the rebuild takes its turn like a first setup
     try {
-      makeRenderer();
-      canvas.addEventListener('webglcontextlost', onLost);
-      canvas.addEventListener('webglcontextrestored', onRestored);
-      makeEnv();
-      resize();
-      await renderer.compileAsync(scene, camera);   // off the main thread where the driver allows
-    } catch (err) {
-      if (my !== gen) return;
-      console.warn('[hero3d] keeping the illustration:', err);
-      failed = true; hero.classList.remove('is-3d'); stage.remove();
-      return;
-    }
-    if (my !== gen) return;                       // released again while compiling
-    if (snap && snap.isConnected) snap.replaceWith(canvas); else stage.append(canvas);
-    live = true; lost = false;
-    frames.length = 0; adaptAt = performance.now() + 3000;   // don't judge the GPU by the compile hitch
-    still();                                      // first frame in the same task as the swap
-    if (snap) snap.width = snap.height = 0;
-    hero.classList.add('is-3d');
-    sync();
+      if (freeing) await freeing;                 // the old context is fully let go first
+      if (my !== gen || renderer) return;         // released (or restored) again while waiting
+      try {
+        makeRenderer();
+        canvas.addEventListener('webglcontextlost', onLost);
+        canvas.addEventListener('webglcontextrestored', onRestored);
+        await chunk();
+        if (my !== gen) return;
+        await makeEnv(() => my === gen);
+        if (my !== gen) return;
+        resize();
+        await chunk();
+        if (my !== gen) return;
+        await precompile();
+        if (my !== gen) return;
+        await chunk();
+        await warmUp(() => my === gen);
+      } catch (err) {
+        if (my !== gen) return;
+        console.warn('[hero3d] keeping the illustration:', err);
+        failed = true; hero.classList.remove('is-3d'); stage.remove();
+        return;
+      }
+      if (my !== gen) return;                     // released again while compiling
+      if (snap && snap.isConnected) snap.replaceWith(canvas); else stage.append(canvas);
+      live = true; lost = false;
+      frames.length = 0; adaptAt = performance.now() + 3000;   // don't judge the GPU by the compile hitch
+      still();                                    // first frame in the same task as the swap
+      dropShadowProxies();
+      if (snap) snap.width = snap.height = 0;
+      hero.classList.add('is-3d');
+      sync();
+    } finally { done(); }
   };
   new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) restore(); }, { rootMargin: '100% 0px' }).observe(stage);
   new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) release(); }, { rootMargin: '200% 0px' }).observe(stage);

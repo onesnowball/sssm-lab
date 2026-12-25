@@ -11,3 +11,5 @@ Procedural (made for this site by tools/gen-pr-textures.py, no third-party sourc
 - granite-grey-albedo-512.webp, granite-beige-albedo-512.webp: ambientCG "Granite003A", "Granite001A", CC0; resized, WebP.
 - copper-oxidized-albedo-512.webp: ambientCG "Metal058B", CC0; verdigris toned down, WebP.
 - ../fx/wave/: ambientCG "Gravel043" and "Granite002A/003A/004A/005B", CC0 (see assets/fx/wave/SOURCES.txt).
+- hdri-night-snowfield-512.hdr: Poly Haven "Night Bridge" HDRI, CC0; downsampled and re-graded cool.
+- snow-fresh-*, paint-red-chipped-*: CC0 scans from ambientCG / Poly Haven, resized and re-encoded as WebP (hero scene).

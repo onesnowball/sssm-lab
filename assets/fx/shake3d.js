@@ -7,7 +7,9 @@
    Containment: a stiff single-degree-of-freedom shell. Base: displacement follows the record
    through a stiff second-order filter, which gives a smooth base acceleration.
    Falls back to the 2D canvas figure (assets/fx/shake.js, window.FX2D.shake) whenever
-   three.js or a WebGL context is unavailable, so the card is never blank. */
+   three.js or a WebGL context is unavailable, so the card is never blank.
+   Setup (context, environment, canvas textures, uploads, shader compiles) runs in short chunks
+   through assets/fx/fx-sched.js, one figure at a time, so scrolling never stalls on it. */
 
 const ROOT = document.documentElement;
 const NODES = Array.from(document.querySelectorAll('.fx[data-fx="shake"]'));
@@ -50,6 +52,13 @@ const FONT = '600 12px Archivo, "Helvetica Neue", Arial, sans-serif';
 const reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 let uid = 0;
 
+// The shared setup scheduler; if it cannot load, setup simply runs unscheduled.
+const SCHED_FALLBACK = {
+  slot: () => Promise.resolve(() => {}),
+  yieldToMain: () => new Promise((r) => setTimeout(r, 0)),
+};
+const loadSched = () => import('./fx-sched.js').catch(() => SCHED_FALLBACK);
+
 if (NODES.length && ROOT.classList.contains('webgl')) boot();
 
 async function boot() {
@@ -64,15 +73,18 @@ async function boot() {
   }
   let RoomEnvironment = null;
   try { ({ RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js')); } catch (err) { /* optional */ }
+  const S = await loadSched();
   for (const el of NODES) {
     if (el.dataset.fxMounted) continue;      // the 2D figure got there first
-    // three.js is here; the WebGL context waits until the card is within ~1 viewport
+    // three.js is here; setup starts once the card is within ~2 viewports, in its scheduler slot
     // ('waiting' also tells shake.js's safety net that this card is not stuck)
     el.dataset.fx3d = 'waiting';
     whenNear(el, () => {
       if (el.dataset.fxMounted) return;
-      try { mount(el, THREE, RoomEnvironment); }
-      catch (err) { console.warn('[shake3d] WebGL figure failed; showing the 2D figure.', err); fallback(el); }
+      mount(el, THREE, RoomEnvironment, S).catch((err) => {
+        console.warn('[shake3d] WebGL figure failed; showing the 2D figure.', err);
+        fallback(el);
+      });
     });
   }
 }
@@ -83,8 +95,36 @@ function whenNear(el, fn) {
     if (!es[es.length - 1].isIntersecting) return;
     io.disconnect();
     fn();
-  }, { rootMargin: '100% 0px' });
+  }, { rootMargin: '200% 0px' });
   io.observe(el);
+}
+
+// Shader programs for every material in `scene`, a few at a time, so each batch's synchronous part
+// stays short (the driver links them off the main thread where KHR_parallel_shader_compile exists).
+// Each material is compiled on a stand-in that shares its geometry, with `scene`'s lights and fog,
+// so the program is the one the real object will use.
+async function compileBatched(THREE, r, scene, camera, Y, per = 4, alive = null) {
+  const jobs = [], seen = new Set();
+  scene.traverse((o) => {
+    if (!o.material || !(o.isMesh || o.isLine || o.isPoints || o.isSprite)) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      const kind = o.isInstancedMesh ? (o.instanceColor ? 'ic' : 'i') : o.isSprite ? 's' : o.type;
+      if (seen.has(m.uuid + kind)) continue;
+      seen.add(m.uuid + kind);
+      let p;
+      if (o.isInstancedMesh) { p = new THREE.InstancedMesh(o.geometry, m, 1); p.instanceColor = o.instanceColor; }
+      else if (o.isSprite) p = new THREE.Sprite(m);
+      else p = new o.constructor(o.geometry, m);
+      jobs.push(p);
+    }
+  });
+  for (let i = 0; i < jobs.length; i += per) {
+    if (alive && !alive()) return;
+    const tmp = new THREE.Scene();
+    jobs.slice(i, i + per).forEach((p) => tmp.add(p));
+    await r.compileAsync(tmp, camera, scene);
+    await Y();
+  }
 }
 
 function fallback(el) {
@@ -306,9 +346,41 @@ totalEmissiveRadiance += colTint * colAmt * 0.32 + uCrackCol * colCr * 0.55;
 `;
 
 /* ── one figure ────────────────────────────────────── */
-function mount(el, THREE, RoomEnvironment) {
+// Wait for this card's scheduler slot and build it in chunks. The slot is held until the first
+// frame is up: the shader programs have linked and an off-page warm-up frame (shadow pass included) has
+// run, so no GPU work overlaps the next figure's setup.
+const CANCELLED = new Error('build cancelled');
+const tooFar = (el) => { const r = el.getBoundingClientRect(); return r.bottom < -2 * innerHeight || r.top > 3 * innerHeight; };
+async function mount(el, THREE, RoomEnvironment, S) {
+  const done = await S.slot(el);
+  let again = false;
+  try {
+    if (el.dataset.fxMounted || !el.isConnected) return;
+    if (tooFar(el)) { again = true; return; }        // scrolled away while waiting for the slot
+    await build(el, THREE, RoomEnvironment, S);
+  } catch (err) {
+    if (err !== CANCELLED) throw err;
+    if (el._fx3dAbort) el._fx3dAbort();              // left mid-build: give everything back
+    again = true;
+  } finally {
+    done();
+    if (again && !el.dataset.fxMounted) whenNear(el, () => { if (!el.dataset.fxMounted) mount(el, THREE, RoomEnvironment, S).catch((err) => { console.warn('[shake3d] WebGL figure failed; showing the 2D figure.', err); fallback(el); }); });
+  }
+}
+
+async function build(el, THREE, RoomEnvironment, S) {
   const id = ++uid;
   const rm = !!(reduceMQ && reduceMQ.matches);
+  // Each yield also checks for cancellation: the first build throws CANCELLED once the card is far
+  // away (see farWatch); a restore stops when release() bumps `gen`.
+  let cancelled = false;
+  const Y = async () => { await S.yieldToMain(); if (cancelled) throw CANCELLED; };
+  let building = true;               // no frames are drawn while setup (or a restore) is under way
+  let gen = 0;                       // bumped by release(): a restore in flight sees it and stops
+  const farWatch = 'IntersectionObserver' in window ? new IntersectionObserver((es) => {
+    if (!es[es.length - 1].isIntersecting && building) cancelled = true;
+  }, { rootMargin: '200% 0px' }) : null;
+  if (farWatch) farWatch.observe(el);
 
   // Renderer first: if no context can be made this throws before anything touches the DOM.
   // restore() makes it again whenever the card comes back near the screen after release().
@@ -332,6 +404,22 @@ function mount(el, THREE, RoomEnvironment) {
   const keep = (o) => { disposables.push(o); return o; };
   const cleanups = [];
   let dead = false, raf = 0;
+  el._fx3dAbort = abortBuild;
+  // Left mid-build (CANCELLED): give back the context and everything made so far. Parts not built
+  // yet are simply skipped.
+  function abortBuild() {
+    dead = true;
+    if (farWatch) farWatch.disconnect();
+    disposables.forEach((d) => { try { d.dispose(); } catch (e) { /* ignore */ } });
+    try { if (envRT) envRT.dispose(); } catch (e) { /* ignore */ }
+    try { if (key.shadow.map) key.shadow.map.dispose(); } catch (e) { /* ignore */ }
+    try { renderer.domElement.removeEventListener('webglcontextlost', onLost); renderer.dispose(); renderer.forceContextLoss(); } catch (e) { /* ignore */ }
+    try { [canvas, vig, strip, hint, ui, desc].forEach((n) => n.remove()); } catch (e) { /* ignore */ }
+    delete el.dataset.fxMounted;
+    delete el._fx3dAbort;
+    el.dataset.fx3d = 'waiting';
+  }
+  await Y();                         // a new context is its own chunk
 
   /* palette */
   const cs = getComputedStyle(el);
@@ -400,10 +488,6 @@ function mount(el, THREE, RoomEnvironment) {
       '.fx canvas.fx3d-stage:focus-visible{outline:2px solid var(--fx-ink);outline-offset:-4px;border-radius:20px}';
     document.head.appendChild(st);
   }
-  el.insertBefore(canvas, el.firstChild);
-  el.append(vig, strip, hint, ui, desc);
-  el.dataset.fxMounted = '3d';
-  el.dataset.fx3d = 'on';
 
   /* scene */
   const scene = new THREE.Scene();
@@ -414,19 +498,33 @@ function mount(el, THREE, RoomEnvironment) {
   const TARGET = new THREE.Vector3(0, 0.85, 0.1);
   const AZ0 = 0.5, EL0 = 0.27, DIST = 12;
 
-  function makeEnv() {   // GPU-rendered, so made again with each renderer
+  // GPU-rendered, so made again with each renderer. Two chunks: the room's shader programs compile
+  // first (as they will be used, into a float target), then the PMREM render links only its own.
+  async function makeEnv() {
     if (!RoomEnvironment) return;
+    const r = renderer;
+    let pm = null, room = null;
     try {
-      const pm = new THREE.PMREMGenerator(renderer);
-      const room = new RoomEnvironment();
-      envRT = pm.fromScene(room, 0.04);
-      scene.environment = envRT.texture;
-      scene.environmentIntensity = 0.2;
-      if (room.dispose) room.dispose();
-      pm.dispose();
+      pm = new THREE.PMREMGenerator(r);
+      room = new RoomEnvironment();
+      const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });
+      r.setRenderTarget(rt);
+      await r.compileAsync(room, camera);
+      r.setRenderTarget(null);
+      rt.dispose();
+      await Y();
+      if (renderer === r && !dead) {
+        envRT = pm.fromScene(room, 0.04);
+        scene.environment = envRT.texture;
+        scene.environmentIntensity = 0.2;
+      }
     } catch (err) { /* environment lighting is optional */ }
+    if (room && room.dispose) room.dispose();
+    if (pm) pm.dispose();
   }
-  makeEnv();
+  await Y();
+  await makeEnv();
+  await Y();
 
   // lights
   scene.add(new THREE.HemisphereLight(C3(mix(P.ink, P.cool, 0.35)), C3(mul(P.bg, 0.6)), 0.2));
@@ -465,6 +563,7 @@ function mount(el, THREE, RoomEnvironment) {
   };
   const speckle = canvasTex(256, 256, speckleDraw(17, 175, 255), { repeat: [2, 2] });
   const speckleFine = canvasTex(256, 256, speckleDraw(29, 190, 255), { repeat: [1, 1] });
+  await Y();
 
   const glowTex = canvasTex(128, 128, (g) => {
     const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
@@ -479,6 +578,7 @@ function mount(el, THREE, RoomEnvironment) {
     g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
   });
 
+  await Y();
   // ground reference: a quiet analysis grid that fades into the background
   const FL = { x0: -9, x1: 9, z0: -5, z1: 7 };
   const floorTex = canvasTex(2048, 1366, (g, w, h) => {
@@ -512,6 +612,7 @@ function mount(el, THREE, RoomEnvironment) {
     g.stroke();
     g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 3; g.strokeRect(1.5, 1.5, w - 3, h - 3);
   });
+  await Y();
   // containment wall: hoop tendons, speckle, base shadow
   const contTex = canvasTex(1024, 320, (g, w, h) => {
     g.fillStyle = '#eeeeee'; g.fillRect(0, 0, w, h);
@@ -529,6 +630,7 @@ function mount(el, THREE, RoomEnvironment) {
     gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.3)');
     g.fillStyle = gr; g.fillRect(0, h * 0.72, w, h * 0.28);
   });
+  await Y();
   const domeTex = canvasTex(512, 256, (g, w, h) => {
     g.fillStyle = '#f0f0f0'; g.fillRect(0, 0, w, h);
     const r = mulberry32(313);
@@ -538,6 +640,7 @@ function mount(el, THREE, RoomEnvironment) {
     }
   });
 
+  await Y();
   /* materials */
   const M = (o) => keep(new THREE.MeshStandardMaterial(o));
   const mFloor = M({ map: floorTex, roughness: 0.95, metalness: 0 });
@@ -1059,8 +1162,8 @@ function mount(el, THREE, RoomEnvironment) {
     }
   }
 
-  function renderNow() {
-    if (!W || dead || !renderer) return;
+  function renderNow(force) {
+    if (!W || dead || !renderer || (building && !force)) return;
     updateScene();
     renderer.render(scene, camera);
     drawStrip();
@@ -1080,7 +1183,7 @@ function mount(el, THREE, RoomEnvironment) {
     else lastT = 0;
   }
   function kick() {
-    if (!raf && !dead && renderer && onScreen && docVisible && W && busy()) { lastT = 0; raf = requestAnimationFrame(frameLoop); }
+    if (!raf && !dead && renderer && !building && onScreen && docVisible && W && busy()) { lastT = 0; raf = requestAnimationFrame(frameLoop); }
   }
 
   /* input */
@@ -1185,7 +1288,9 @@ function mount(el, THREE, RoomEnvironment) {
   // is more than ~2 viewports away and made again within ~1. The simulation state lives here and is
   // kept (it simply pauses); a 2D snapshot of the last frame fills the canvas's slot meanwhile.
   function release() {
-    if (!renderer || dead) return;
+    if (dead) return;
+    if (building) { gen++; return; }     // a restore in flight stops and gives its context back
+    if (!renderer) return;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     lastT = 0;
     const cv = canvas, r = renderer;
@@ -1200,29 +1305,73 @@ function mount(el, THREE, RoomEnvironment) {
       poster.width = cv.width; poster.height = cv.height;
       poster.getContext('2d').drawImage(cv, 0, 0);
     }
-    cv.removeEventListener('webglcontextlost', onLost);
     cv.replaceWith(poster); canvas = poster;
     if (dragging) { dragging = false; pid = -1; }
+    giveBack(r);
+  }
+  // Everything uploaded to this renderer's context, then the context itself.
+  function giveBack(r) {
+    r.domElement.removeEventListener('webglcontextlost', onLost);
     disposables.forEach((d) => { try { d.dispose(); } catch (e) { /* ignore */ } });   // re-uploaded on the next render
     if (sensorGlows[0].geometry) sensorGlows[0].geometry.dispose();                    // the sprites' shared quad
     if (envRT) { envRT.dispose(); envRT = null; scene.environment = null; }
     if (key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; }
     try { r.dispose(); r.forceContextLoss(); } catch (e) { /* ignore */ }
-    renderer = null;
+    if (renderer === r) renderer = null;
   }
-  function restore() {
-    if (renderer || dead) return;
-    let r;
-    try { r = makeRenderer(); }
-    catch (err) { console.warn('[shake3d] WebGL figure failed; showing the 2D figure.', err); fallback(el); return; }
-    renderer = r;
-    dressCanvas(r.domElement);
-    canvas.replaceWith(r.domElement); canvas = r.domElement;
-    makeEnv();
-    resize();                            // sizes the renderer and draws the first frame in this same task
-    if (poster) poster.width = poster.height = 0;
-    kick();
+  // Made again in chunks, in a scheduler slot, on a canvas off the page: shaders compile, an off-page
+  // warm-up frame runs, and only then does the new canvas replace the poster, with the first frame
+  // drawn in the same task. A release() meanwhile (gen bumped) stops it and gives the context back.
+  async function restore() {
+    if (renderer || dead || building) return;
+    building = true;
+    const g = ++gen;
+    const ok = () => g === gen && !dead;
+    const doneR = await S.slot(el);
+    let r = null;
+    try {
+      if (!ok() || renderer) return;
+      try { r = makeRenderer(); }
+      catch (err) { console.warn('[shake3d] WebGL figure failed; showing the 2D figure.', err); fallback(el); return; }
+      renderer = r;
+      dressCanvas(r.domElement);
+      await Y();
+      if (!ok()) return;
+      await makeEnv();
+      await Y();
+      if (!ok()) return;
+      await upload(r, ok);
+      if (!ok()) return;
+      await compileBatched(THREE, r, scene, camera, Y, 4, ok);
+      if (!ok()) return;
+      resize();                          // sizes only: nothing is drawn while building
+      await Y();
+      if (!ok()) return;
+      renderNow(true);                   // off-page warm-up frame (shadow pass, depth programs)
+      await Y();
+      if (!ok()) return;
+      canvas.replaceWith(r.domElement); canvas = r.domElement;
+      building = false;
+      renderNow();                       // the first frame, in the same task as the swap (no blank frame)
+      if (poster) poster.width = poster.height = 0;
+      kick();
+    } finally {
+      if (r && !ok() && !dead) giveBack(r);   // released meanwhile: nothing stays live off screen
+      building = false;
+      doneR();
+    }
   }
+  // GPU uploads, one texture per chunk
+  async function upload(r, ok) {
+    for (const d of disposables) {
+      if (!d.isTexture || dead || (ok && !ok())) continue;
+      r.initTexture(d);
+      await Y();
+    }
+  }
+
+  await upload(renderer);
+  await compileBatched(THREE, renderer, scene, camera, Y);
 
   if (rm) {
     // A still frame: the instant of peak drift in a record, with its trace behind it.
@@ -1230,11 +1379,35 @@ function mount(el, THREE, RoomEnvironment) {
     const steps = Math.round(cb.tpk * 60);
     for (let i = 0; i < steps; i++) advance(1 / 60);
     stopPlay(); act = Math.min(act, 0.6);
+    await Y();
   }
+
+  if (dead || el.dataset.fxMounted) {    // torn down, or the 2D figure took the card meanwhile
+    if (farWatch) farWatch.disconnect();
+    delete el._fx3dAbort;
+    if (!dead) { try { renderer.domElement.removeEventListener('webglcontextlost', onLost); renderer.dispose(); renderer.forceContextLoss(); } catch (e) { /* ignore */ } }
+    return;
+  }
+  // The overlays go in hidden, so the layout can be measured; the canvas stays off the page until
+  // an off-page warm-up frame has run, then goes in with the first frame drawn in the same task.
+  const overlays = [vig, strip, hint, ui];
+  overlays.forEach((n) => { n.style.visibility = 'hidden'; });
+  el.append(vig, strip, hint, ui, desc);
+  el.dataset.fxMounted = '3d';
+  el.dataset.fx3d = 'on';
+  resize();                          // layout and sizes only: nothing is drawn while building
+  await Y();
+  renderNow(true);                   // off-page warm-up frame (shadow map, depth programs)
+  await Y();
+  if (farWatch) farWatch.disconnect();
+  delete el._fx3dAbort;
+  building = false;
+  el.insertBefore(canvas, el.firstChild);
+  overlays.forEach((n) => { n.style.visibility = ''; });
+  renderNow();
 
   if ('ResizeObserver' in window) { resizeObs = new ResizeObserver(() => { resize(); kick(); }); resizeObs.observe(el); }
   else on(window, 'resize', () => { resize(); kick(); });
-  resize();
 
   if ('IntersectionObserver' in window) {
     io = new IntersectionObserver((es) => {

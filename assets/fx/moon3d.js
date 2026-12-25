@@ -4,7 +4,11 @@
    beehive dome prints itself ring by ring near the lunar south pole.
    Mounts on every [data-fx="moon"] when <html> has the `webgl` class; if three.js, the
    WebGL context or the textures fail, it hands the figure to the 2D canvas version
-   (assets/fx/moon.js exposes it as FX2D.moon). Textures: assets/fx/moon/ (NASA SVS). */
+   (assets/fx/moon.js exposes it as FX2D.moon). Textures: assets/fx/moon/ (NASA SVS).
+   Setup (context, shaders, texture decode and upload) runs in short tasks, in turn with the other
+   figures (fx-sched.js), so scrolling never stalls on it. */
+
+import { slot, yieldToMain, loadTextureBitmap } from './fx-sched.js';
 
 const root = document.documentElement;
 const TEX = new URL('./moon/', import.meta.url).href;
@@ -290,8 +294,9 @@ function mount(el, THREE) {
   const nodes = [];
   const cleanups = [];
   // `canvas` is whatever fills the figure's slot: the live WebGL canvas, or the poster (a 2D snapshot
-  // of the last frame) while the context is released far off screen; see release() and restore().
-  let renderer = null, canvas = null, poster = null, disposed = false;
+  // of the last frame, empty before the first one) while there is no live context; see build() and
+  // release(). `live`: the renderer's canvas is in the slot and may draw.
+  let renderer = null, canvas = null, poster = null, disposed = false, live = false;
   el.__moon3dDispose = () => {
     disposed = true;
     cleanups.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
@@ -319,18 +324,21 @@ function mount(el, THREE) {
   const SKY = 'border-radius:inherit;background:' +
     `radial-gradient(38% 30% at 14% 16%, ${srgb(accent, 1, 0.08)}, transparent 72%),` +
     `radial-gradient(120% 95% at 50% 48%, ${srgb(bgC, 1.25, 1)} 0%, ${srgb(bgC, 1, 1)} 42%, ${srgb(bgC, 0.42, 1)} 100%)`;
-  function makeCanvas() {
+  function makeCanvas() {               // made off the page; build() swaps it in for the poster
     const cv = document.createElement('canvas');
     cv.tabIndex = 0;
     cv.setAttribute('role', 'img');
     cv.setAttribute('aria-label', LABEL);
     cv.style.cssText = 'cursor:grab;outline:none;touch-action:pan-y;' + SKY;
-    // first in the figure, under the hint, label and buttons: in the poster's place if there is one
-    if (canvas) canvas.replaceWith(cv); else el.insertBefore(cv, el.firstChild);
-    canvas = cv;
     bindCanvas(cv);
     return cv;
   }
+  // first in the figure, under the hint, label and buttons: the sky gradient until the first frame
+  poster = document.createElement('canvas');
+  poster.setAttribute('role', 'img');
+  poster.setAttribute('aria-label', LABEL);
+  poster.style.cssText = SKY;
+  el.appendChild(poster); canvas = poster;
 
   const hint = document.createElement('div');
   hint.className = 'fx-hint';
@@ -377,7 +385,7 @@ function mount(el, THREE) {
   ui.append(flyBtn, credit);
   el.appendChild(ui); nodes.push(ui);
 
-  /* Renderer (made again by restore() each time the card comes back near the screen) */
+  /* Renderer (made by build(), again each time the card comes back near the screen) */
   let shaderFailed = false;
   function createRenderer() {
     renderer = new THREE.WebGLRenderer({ canvas: makeCanvas(), antialias: true, alpha: true, powerPreference: 'default' });
@@ -389,7 +397,6 @@ function mount(el, THREE) {
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.debug.onShaderError = () => { shaderFailed = true; };
   }
-  createRenderer();
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(FOV0, 4 / 3, 0.005, 200);
@@ -701,8 +708,8 @@ function mount(el, THREE) {
     camera.updateMatrixWorld();
   }
 
-  function render() {
-    if (disposed || !W || !renderer) return;
+  function render(warm) {               // warm: build()'s off-page first draw
+    if (disposed || !W || !renderer || !(live || warm)) return;
     placeCamera();
     moonU.uRot.value.setFromMatrix4(moonGroup.matrixWorld);
     moonU.uDetail.value = zoomT;
@@ -804,7 +811,7 @@ function mount(el, THREE) {
     sync();
   }
   const animating = () => !reduced || zoomLin !== (zoomOn ? 1 : 0) || (ready && fade < 1);
-  function shouldRun() { return onScreen && !document.hidden && !disposed && !!renderer && W > 0 && animating(); }
+  function shouldRun() { return onScreen && !document.hidden && !disposed && live && W > 0 && animating(); }
   function sync() {
     if (disposed) return;
     if (shouldRun()) {
@@ -937,38 +944,77 @@ function mount(el, THREE) {
     });
     all.forEach((x) => { try { x.dispose(); } catch (_) { /* ignore */ } });   // three.js re-uploads on the next render
   }
+  let gen = 0, building = 0, aniso = 1;
+  const uploaded = new Set();           // textures already on the current renderer's GPU
   function release() {
-    if (!renderer || disposed) return;
+    if (disposed) return;
+    gen++;                              // also cancels a build() that is queued or still running
+    if (!renderer) return;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     if (pending) { cancelAnimationFrame(pending); pending = 0; }
-    const cv = canvas, r = renderer;
-    if (!poster) {
-      poster = document.createElement('canvas');
-      poster.setAttribute('role', 'img');
-      poster.setAttribute('aria-label', LABEL);
-      poster.style.cssText = SKY;
+    const r = renderer, cv = r.domElement;
+    if (live) {
+      if (W && !r.getContext().isContextLost()) {
+        render();                       // draw now: the drawing buffer can only be read in this task
+        if (disposed) return;
+        poster.width = cv.width; poster.height = cv.height;
+        poster.getContext('2d').drawImage(cv, 0, 0);
+      }
+      cv.replaceWith(poster); canvas = poster;
     }
-    if (W && !r.getContext().isContextLost()) {
-      render();                         // draw now: the drawing buffer can only be read in this task
-      if (disposed) return;
-      poster.width = cv.width; poster.height = cv.height;
-      poster.getContext('2d').drawImage(cv, 0, 0);
-    }
-    cv.replaceWith(poster); canvas = poster;
-    dragging = false; pid = -1;
+    live = false; dragging = false; pid = -1;
     freeGPU();
     try { r.dispose(); r.forceContextLoss(); } catch (_) { /* ignore */ }
     renderer = null; W = H = 0;
   }
-  function restore() {
-    if (renderer || disposed) return;
-    try { createRenderer(); } catch (err) { fallback(el, err); return; }
-    layout();
-    step(0); render();                  // first frame in the same task as the swap: no blank card
-    if (poster) poster.width = poster.height = 0;
-    kick();
+  // Upload the textures that are not on the GPU yet, one per task.
+  async function uploadTextures(stale) {
+    const all = [moonU.uColor.value, moonU.uNormal.value, moonU.uCapC.value, moonU.uCapN.value, glowTex];
+    for (const t of all) {
+      if (!t || uploaded.has(t)) continue;
+      t.anisotropy = aniso;
+      renderer.initTexture(t); uploaded.add(t);
+      await yieldToMain();
+      if (stale()) return false;
+    }
+    return true;
   }
-  const near = new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) restore(); }, { rootMargin: '100% 0px' });
+  // Make the renderer and get everything onto the GPU in short tasks, in this figure's turn with the
+  // shared scheduler (fx-sched.js), then swap the canvas in with its first frame. Used for the first
+  // setup and after every release().
+  async function build() {
+    if (disposed || live || (building && building === gen)) return;
+    const my = building = ++gen;
+    const stale = () => my !== gen || disposed;
+    const done = await slot(el);
+    try {
+      if (stale()) return;
+      createRenderer();
+      aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      uploaded.clear();
+      layout();
+      await yieldToMain(); if (stale()) return;
+      await renderer.compileAsync(scene, camera);   // compile and link without blocking, where the driver allows
+      if (stale()) return;
+      await yieldToMain(); if (stale()) return;
+      if (!await uploadTextures(stale)) return;
+      step(0); render(true);            // off the page: shadow-pass programs, vertex buffers
+      if (stale()) return;
+      await yieldToMain(); if (stale()) return;
+      if (!await uploadTextures(stale)) return;     // any that arrived meanwhile
+      const cv = renderer.domElement;   // swap in with the first frame, in one task: no blank card
+      canvas.replaceWith(cv); canvas = cv; live = true;
+      step(0); render();
+      poster.width = poster.height = 0;
+      kick();
+    } catch (err) {
+      if (!stale()) fallback(el, err);  // a real failure (no context, no WebGL2); a cancelled build is not one
+    } finally {
+      if (building === my) building = 0;
+      done();
+    }
+  }
+  const near = new IntersectionObserver((es) => { if (es[es.length - 1].isIntersecting) build(); }, { rootMargin: '100% 0px' });
   const far = new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) release(); }, { rootMargin: '200% 0px' });
   near.observe(el); far.observe(el);
   cleanups.push(() => { near.disconnect(); far.disconnect(); });
@@ -976,31 +1022,29 @@ function mount(el, THREE) {
   layout();
   placeCamera();
 
-  /* Textures */
-  const loader = new THREE.TextureLoader();
-  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  const load = (name, isColor, wrap) => loader.loadAsync(TEX + name).then((t) => {
-    t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    t.anisotropy = aniso;
+  /* Textures: decoded off the main thread (ImageBitmap, pre-flipped), uploaded one per task */
+  const load = (name, isColor, wrap) => loadTextureBitmap(THREE, TEX + name, { srgb: isColor }).then((t) => {
     if (wrap) t.wrapS = THREE.RepeatWrapping;
     return t;
   });
   Promise.all([
     load('moon-color.jpg', true, true), load('moon-normal.jpg', false, true),
     load('moon-south.jpg', true, false), load('moon-south-n.jpg', false, false),
-  ]).then(([c, n, cc, cn]) => {
+  ]).then(async ([c, n, cc, cn]) => {
     if (disposed) return;
     moonU.uColor.value = c; moonU.uNormal.value = n; moonU.uCapC.value = cc; moonU.uCapN.value = cn;
+    if (live) {                         // already on screen: upload in this figure's turn, then show the Moon
+      const my = gen, done = await slot(el);
+      try { if (my === gen && live) await uploadTextures(() => my !== gen || disposed); } finally { done(); }
+    }                                   // otherwise build() uploads them before its first frame
+    if (disposed) return;
     moon.visible = true;
     ready = true;
     if (reduced) fade = 1;
-    if (!renderer) return;              // released meanwhile: restore() draws it when the card is back
-    try { renderer.compile(scene, camera); } catch (err) { fallback(el, err); return; }
-    if (shaderFailed) { fallback(el, 'shader compile error'); return; }
     kick();
   }).catch((err) => { if (!disposed) fallback(el, err); });
 
-  kick();
+  build();
 }
 
 function boot() {

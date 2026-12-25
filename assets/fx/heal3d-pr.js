@@ -16,9 +16,14 @@
    Everything is illustrative: no geometry, timing or temperature here is measured data.
    GPU budget: the renderer exists only while the card is within about one viewport of the
    screen and is released beyond about two (a still of the last frame stands in). Falls back to
-   the 2D canvas figure (assets/fx/heal.js, FX2D.heal) when three.js or WebGL is unavailable. */
+   the 2D canvas figure (assets/fx/heal.js, FX2D.heal) when three.js or WebGL is unavailable.
+   Setup never blocks scrolling: it waits for its turn in the shared scheduler (fx-sched.js),
+   decodes images off the main thread, builds its canvas textures in time slices, uploads one
+   texture at a time and compiles shaders asynchronously, yielding between chunks (~30 ms max). */
 
-const FX = 'heal';                 // becomes 'heal' if this replaces the live figure
+import { slot, yieldToMain } from './fx-sched.js';
+
+const FX = 'heal';
 const ACCENT = '#3ddc97';
 const ROOT = document.documentElement;
 const NODES = Array.from(document.querySelectorAll('.fx[data-fx="' + FX + '"]'));
@@ -53,9 +58,45 @@ const TEX = {
   copperA: 'pr/copper-oxidized-albedo-512.webp',
   micro: 'pr/micro-noise-normal-256.webp',
 };
+const GL_TEX = { mortarN: 1, mortarO: 1, micro: 1, copperA: 1 };   // sampled by WebGL: decoded pre-flipped
 const HDR_URL = 'pr/studio-small-09-512.hdr';
 const TILE = 1.4;            // scene units covered by one tile of the cast-concrete scan
 let MEDIA = null;
+let HDR_DATA = null;         // parsed once, inside a setup slot
+const PREFLIPPED = new WeakSet();
+/* time slicing: longest synchronous setup slice so far (ms), handy when profiling */
+const SLICE = 26;
+const PERF = { max: 0, maxAt: '', busy: 0, log: null };
+function note(t0, what) {
+  const d = performance.now() - t0;
+  PERF.busy += d;
+  if (d > PERF.max) { PERF.max = d; PERF.maxAt = what || ''; }
+  if (PERF.log) PERF.log.push([what, +d.toFixed(1)]);
+}
+// run a generator, yielding to the browser whenever a slice runs past SLICE ms
+async function sliced(gen, alive, what) {
+  let t0 = performance.now(), r;
+  for (;;) {
+    r = gen.next();
+    if (r.done) break;
+    if (performance.now() - t0 > SLICE) {
+      note(t0, what);
+      await yieldToMain();
+      if (alive && !alive()) return null;
+      t0 = performance.now();
+    }
+  }
+  note(t0, what);
+  return r.value;
+}
+// one synchronous chunk, then give the main thread back
+async function step(what, fn) {
+  const t0 = performance.now();
+  const v = fn();
+  note(t0, what);
+  await yieldToMain();
+  return v;
+}
 
 let uid = 0;
 
@@ -64,14 +105,22 @@ if (NODES.length) {
   else NODES.forEach(fallback);      // no WebGL2: the 2D canvas figure
 }
 
-function loadImage(src) {
-  return new Promise((res) => {
-    const im = new Image();
-    im.decoding = 'async';
-    im.onload = () => res(im);
-    im.onerror = () => { console.warn(TAG, 'texture missing:', src); res(null); };
-    im.src = new URL(src, BASE).href;
-  });
+// decode off the main thread (createImageBitmap); WebGL textures come pre-flipped (flipY = false)
+async function loadImage(src, flip) {
+  const url = new URL(src, BASE).href;
+  try {
+    if (typeof createImageBitmap !== 'function') throw new Error('no createImageBitmap');
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const opt = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
+    if (flip) opt.imageOrientation = 'flipY';
+    const bmp = await createImageBitmap(await r.blob(), opt);
+    if (flip) PREFLIPPED.add(bmp);
+    return bmp;
+  } catch (err) {
+    try { const im = new Image(); im.src = url; await im.decode(); return im; }
+    catch (e) { console.warn(TAG, 'texture missing:', src); return null; }
+  }
 }
 function loadMedia(THREE, X) {
   if (MEDIA) return MEDIA;
@@ -81,12 +130,11 @@ function loadMedia(THREE, X) {
       if (!X.HDRLoader) return null;
       try {
         const r = await fetch(new URL(HDR_URL, BASE).href);
-        if (!r.ok) return null;
-        return new X.HDRLoader().setDataType(THREE.HalfFloatType).parse(await r.arrayBuffer());
+        return r.ok ? await r.arrayBuffer() : null;
       } catch (err) { console.warn(TAG, 'HDRI did not load; using the procedural environment.', err); return null; }
     })();
-    const imgs = await Promise.all(keys.map((k) => loadImage(TEX[k])));
-    const out = { hdr: await hdrP };
+    const imgs = await Promise.all(keys.map((k) => loadImage(TEX[k], !!GL_TEX[k])));
+    const out = { hdrBuf: await hdrP };
     keys.forEach((k, i) => { out[k] = imgs[i]; });
     return out;
   })();
@@ -509,12 +557,13 @@ function mount(el, THREE, X, mediaP) {
     g.closePath();
   }
   function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; }
-  function speckle(g, r, x0, y0, w, h, n, cols, size) {
+  function* speckleGen(g, r, x0, y0, w, h, n, cols, size) {
     for (const [col, frac] of cols) {
       g.beginPath();
       const m = Math.round(n * frac);
       for (let k = 0; k < m; k++) { const s = (0.5 + r() * 0.9) * size; g.rect(x0 + r() * w, y0 + r() * h, s, s * (0.55 + r() * 0.8)); }
       g.fillStyle = col; g.fill();
+      yield;
     }
   }
   // a scan as a repeating fill, scaled so one tile spans `units` scene units
@@ -537,7 +586,7 @@ function mount(el, THREE, X, mediaP) {
     else { g.fillStyle = '#c8c4bc'; g.fillRect(0, 0, cw, ch); }
     tint(g, tone, 0, 0, cw, ch);
   }
-  function faceCanvas(name, heat, ppu) {
+  function* faceCanvas(name, heat, ppu) {
     const F = FACES[name], cw = Math.round(F.wu * ppu), ch = Math.round(F.hv * ppu);
     const c = mkCanvas(cw, ch), g = c.getContext('2d');
     const r = mulberry32(seed ^ (name.length * 7919) ^ (heat ? 0xbeef : 0));
@@ -550,12 +599,13 @@ function mount(el, THREE, X, mediaP) {
       gr.addColorStop(0, light ? 'rgba(255,248,236,0.06)' : 'rgba(40,34,28,0.07)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = gr; g.fillRect(x - rr, y - rr, 2 * rr, 2 * rr);
     }
+    yield;
     const sz = Math.max(0.7, ppu / 260);
     if (!cast && !heat) {
       // sawn mortar: cut sand grains, quartz, feldspar and dark minerals
-      speckle(g, r, 0, 0, cw, ch, cw * ch / 7, [['rgba(255,252,244,0.3)', 0.3], ['rgba(30,28,26,0.32)', 0.3], ['rgba(200,170,130,0.22)', 0.2], ['rgba(160,168,178,0.25)', 0.2]], sz);
+      yield* speckleGen(g, r, 0, 0, cw, ch, cw * ch / 7, [['rgba(255,252,244,0.3)', 0.3], ['rgba(30,28,26,0.32)', 0.3], ['rgba(200,170,130,0.22)', 0.2], ['rgba(160,168,178,0.25)', 0.2]], sz);
     } else if (!heat) {
-      speckle(g, r, 0, 0, cw, ch, cw * ch / 26, [['rgba(255,252,244,0.12)', 0.5], ['rgba(30,28,26,0.12)', 0.5]], sz);
+      yield* speckleGen(g, r, 0, 0, cw, ch, cw * ch / 26, [['rgba(255,252,244,0.12)', 0.5], ['rgba(30,28,26,0.12)', 0.5]], sz);
     }
     // air voids
     for (const [u, v, rv] of voids[name]) {
@@ -568,6 +618,7 @@ function mount(el, THREE, X, mediaP) {
     if (!heat && !cast) {
       // sawn aggregate: granite scans cut flat, each with its own tone and grain direction
       for (const s of stones) {
+        yield;
         const [d, u, v] = F.proj(s.x, s.y, s.z);
         if (Math.abs(d) >= s.r) continue;
         const rs = Math.sqrt(s.r * s.r - d * d) * ppu;
@@ -599,6 +650,7 @@ function mount(el, THREE, X, mediaP) {
       const nf = Math.round(F.wu * F.hv * 300);
       g.lineCap = 'round';
       for (let k = 0; k < nf; k++) {
+        if (k % 120 === 119) yield;
         const x = r() * cw, y = r() * ch, a = r() * TAU, L = (0.03 + r() * 0.07) * ppu;
         g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * L, y + Math.sin(a) * L);
         g.strokeStyle = 'rgba(12,12,16,0.55)'; g.lineWidth = Math.max(0.8, ppu / 260); g.stroke();
@@ -606,6 +658,7 @@ function mount(el, THREE, X, mediaP) {
         g.strokeStyle = 'rgba(190,200,215,0.1)'; g.lineWidth = Math.max(0.5, ppu / 420); g.stroke();
       }
       // carbon black: soft dark clusters
+      yield;
       const nb = Math.round(F.wu * F.hv * 140);
       for (let k = 0; k < nb; k++) {
         const x = r() * cw, y = r() * ch, rb = (0.004 + r() * 0.01) * ppu;
@@ -633,7 +686,7 @@ function mount(el, THREE, X, mediaP) {
     return c;
   }
   // relief and surface data for a face: R = height, G = roughness of the cut stone, B = stone mask
-  function dataCanvas(name, ppu) {
+  function* dataCanvas(name, ppu) {
     const F = FACES[name], cast = name === 'top';
     const cw = Math.round(F.wu * ppu * (cast ? 0.5 : 1)), ch = Math.round(F.hv * ppu * (cast ? 0.5 : 1)), k = cw / F.wu;
     const c = mkCanvas(cw, ch), g = c.getContext('2d');
@@ -649,7 +702,9 @@ function mount(el, THREE, X, mediaP) {
         g.beginPath(); g.arc(bx, by, rr, 0, Math.PI); g.stroke();
       }
       g.globalCompositeOperation = 'source-over';
+      yield;
       for (const s of stones) {
+        yield;
         const [d, u, v] = F.proj(s.x, s.y, s.z);
         if (Math.abs(d) >= s.r) continue;
         const rs = Math.sqrt(s.r * s.r - d * d) * k;
@@ -692,29 +747,33 @@ function mount(el, THREE, X, mediaP) {
       paths.push(pts);
     }
   }
-  function buildAssets() {
-    if (A) return;
+  // canvas-side assets as a generator, so setup can run them in time slices (see sliced())
+  function* buildAssets() {
     const T0 = performance.now();
-    genStones();
-    genPaths();
-    genVoids();
+    if (!stones.length) { genStones(); genPaths(); genVoids(); }
+    yield;
     const ppu = (el.clientWidth || 560) < 560 ? 230 : 300;
-    A = { heal: {}, heat: {}, data: {}, ppu };
+    const A = { heal: {}, heat: {}, data: {}, ppu };
     for (const n of ['top', 'front', 'right']) {
-      A.heal[n] = faceCanvas(n, false, ppu);
-      A.heat[n] = faceCanvas(n, true, ppu);
-      A.data[n] = dataCanvas(n, ppu);
+      A.heal[n] = yield* faceCanvas(n, false, ppu);
+      yield;
+      A.heat[n] = yield* faceCanvas(n, true, ppu);
+      yield;
+      A.data[n] = yield* dataCanvas(n, ppu);
+      yield;
     }
     const flat = (col) => { const c = mkCanvas(8, 8), g = c.getContext('2d'); g.fillStyle = col; g.fillRect(0, 0, 8, 8); return c; };
     A.plain = flat(css(mul(P.conc, 0.66)));
     A.plainHeat = flat(css(P.cpaste));
     A.plainData = flat('rgb(128,0,0)');
+    yield;
     // fracture surface (tiles along the crack walls): torn paste, sockets and broken aggregate
     A.frac = mkCanvas(512, 512);
     {
       const g = A.frac.getContext('2d'), r = mulberry32(seed + 9);
       paste(g, 512, 512, 512 / 0.9, [178, 172, 162]);
       for (let k = 0; k < 26; k++) {
+        if (k % 6 === 5) yield;
         const x = r() * 512, y = r() * 512, rr = 14 + r() * 40;
         g.save();
         g.beginPath(); g.ellipse(x, y, rr, rr * (0.5 + r() * 0.5), r() * 3, 0, TAU); g.clip();
@@ -724,8 +783,9 @@ function mount(el, THREE, X, mediaP) {
         g.restore();
         if (r() < 0.35) { g.beginPath(); g.ellipse(x + rr * 0.6, y, rr * 0.45, rr * 0.3, r() * 3, 0, TAU); g.fillStyle = 'rgba(30,28,26,0.35)'; g.fill(); }
       }
-      speckle(g, r, 0, 0, 512, 512, 16000, [['rgba(0,0,0,0.3)', 0.5], ['rgba(255,255,255,0.22)', 0.5]], 1.5);
+      yield* speckleGen(g, r, 0, 0, 512, 512, 16000, [['rgba(0,0,0,0.3)', 0.5], ['rgba(255,255,255,0.22)', 0.5]], 1.5);
     }
+    yield;
     // healing products: calcite crystals (albedo in R, facet tilt in G/B for glints)
     A.crystal = mkCanvas(256, 256);
     A.crystalN = mkCanvas(256, 256);
@@ -734,6 +794,7 @@ function mount(el, THREE, X, mediaP) {
       g.fillStyle = 'rgb(200,128,128)'; g.fillRect(0, 0, 256, 256);
       gn.fillStyle = 'rgb(128,128,255)'; gn.fillRect(0, 0, 256, 256);
       for (let k = 0; k < 2400; k++) {
+        if (k % 400 === 399) yield;
         const x = r() * 256, y = r() * 256, s = 1.5 + Math.pow(r(), 2) * 6, a = r() * TAU, n = 3 + Math.floor(r() * 3);
         const pts = [];
         for (let j = 0; j < n; j++) { const th = a + j / n * TAU + (r() - 0.5) * 0.6; pts.push([x + Math.cos(th) * s, y + Math.sin(th) * s * (0.6 + r() * 0.6)]); }
@@ -774,6 +835,7 @@ function mount(el, THREE, X, mediaP) {
       }
     }
     A.ms = performance.now() - T0;
+    return A;
   }
 
   /* wetness of the top face (water wicking into the paste around the crack), decays as it dries */
@@ -1634,12 +1696,26 @@ void main() {
   normal = normalize(abs(det) * normal - sign(det) * (dh.x * r1 + dh.y * r2));
 }`;
 
+  // resolve once the GPU has executed everything submitted so far (fence, polled without blocking)
+  async function gpuSettled(gl, maxMs = 600) {
+    if (!gl || typeof gl.fenceSync !== 'function') return;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) return;
+    gl.flush();
+    const t0 = performance.now();
+    while (performance.now() - t0 < maxMs) {
+      await new Promise((res) => setTimeout(res, 4));
+      const r = gl.clientWaitSync(sync, 0, 0);
+      if (r === gl.ALREADY_SIGNALED || r === gl.CONDITION_SATISFIED || r === gl.WAIT_FAILED) break;
+    }
+    gl.deleteSync(sync);
+  }
   function envTexture(renderer, keep) {
     let tex = null;
     const pm = new THREE.PMREMGenerator(renderer);
     try {
-      if (M && M.hdr) {
-        const h = M.hdr;
+      if (HDR_DATA) {
+        const h = HDR_DATA;
         const dt = new THREE.DataTexture(h.data, h.width, h.height, THREE.RGBAFormat, h.type);
         dt.colorSpace = THREE.LinearSRGBColorSpace; dt.minFilter = dt.magFilter = THREE.LinearFilter;
         dt.generateMipmaps = false; dt.flipY = true; dt.mapping = THREE.EquirectangularReflectionMapping; dt.needsUpdate = true;
@@ -1676,10 +1752,37 @@ void main() {
     return tex;
   }
 
-  function createGL() {
-    buildAssets();
-    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
-    if (!renderer.getContext()) throw new Error('no WebGL context');
+  // setup runs in chunks (see the header): returns true when the figure is on screen, false if cancelled
+  async function createGL(alive) {
+    const ctx = { disp: [], renderer: null };
+    try {
+      const ok = await buildGL(() => alive() && !ctx.lost, ctx);
+      if (!ok) disposeCtx(ctx);
+      return ok;
+    } catch (err) { disposeCtx(ctx); throw err; }
+  }
+  function disposeCtx(ctx) {
+    if (G && G.renderer === ctx.renderer) return;          // already live: destroyGL owns it
+    ctx.disp.forEach((d) => { try { d.dispose(); } catch (e) { /* ignore */ } });
+    if (ctx.renderer) {
+      try { ctx.renderer.dispose(); ctx.renderer.forceContextLoss(); } catch (e) { /* ignore */ }
+      ctx.renderer.domElement.remove();
+    }
+  }
+  async function buildGL(alive, ctx) {
+    if (!A) A = await sliced(buildAssets(), null, 'canvas textures');
+    if (!alive()) return false;
+    // the context first (the GPU process can take a while), then three.js on top of it, as two steps;
+    // the attributes are the ones WebGLRenderer would ask for itself
+    const glCanvas = document.createElement('canvas');
+    const gl = await step('context', () => glCanvas.getContext('webgl2', {
+      alpha: true, depth: true, stencil: false, antialias: false, premultipliedAlpha: true,
+      preserveDrawingBuffer: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false,
+    }));
+    if (!gl) throw new Error('no WebGL context');
+    if (!alive()) { gl.getExtension('WEBGL_lose_context')?.loseContext(); return false; }
+    const renderer = ctx.renderer = await step('renderer', () => new THREE.WebGLRenderer({ canvas: glCanvas, context: gl, antialias: false, powerPreference: 'high-performance', stencil: false }));
+    if (!alive()) return false;
     const post = !!X.FullScreenQuad;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = post ? THREE.NoToneMapping : THREE.AgXToneMapping;
@@ -1696,7 +1799,7 @@ void main() {
     canvas.setAttribute('data-engine', 'three.js r' + THREE.REVISION);
     canvas.style.cursor = 'crosshair';
     canvas.style.opacity = '0';
-    const disp = [];
+    const disp = ctx.disp;
     const keep = (o) => { disp.push(o); return o; };
     const gcl = [];
     const gon = (tg, ev, fn) => { tg.addEventListener(ev, fn); gcl.push(() => tg.removeEventListener(ev, fn)); };
@@ -1704,6 +1807,7 @@ void main() {
     const tex = (src, color, opt = {}) => {
       const isCv = src instanceof HTMLCanvasElement;
       const tx = keep(isCv ? new THREE.CanvasTexture(src) : new THREE.Texture(src));
+      if (PREFLIPPED.has(src)) tx.flipY = false;         // ImageBitmap decoded pre-flipped
       tx.needsUpdate = true;
       tx.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       tx.anisotropy = aniso;
@@ -1717,8 +1821,18 @@ void main() {
     const scene = new THREE.Scene();
     scene.background = C3(mul(P.bg, 0.55));
     const camera = new THREE.PerspectiveCamera(22, 4 / 3, 4, 40);
-    const env = envTexture(renderer, keep);
+    if (!HDR_DATA && M && M.hdrBuf && X.HDRLoader) {
+      await step('HDR parse', () => {
+        try { HDR_DATA = new X.HDRLoader().setDataType(THREE.HalfFloatType).parse(M.hdrBuf); }
+        catch (err) { console.warn(TAG, 'HDRI did not parse; using the procedural environment.', err); M.hdrBuf = null; }
+      });
+      if (!alive()) return false;
+    }
+    const env = await step('environment (PMREM)', () => envTexture(renderer, keep));
+    if (!alive()) return false;
     if (env) { scene.environment = env; scene.environmentIntensity = 0.9; }
+    let tb = performance.now();
+    const brk = async (what) => { note(tb, what); await yieldToMain(); tb = performance.now(); return alive(); };
     // key: a soft spot from high front-left (pool of light, contact-hardening is left to AO)
     const key = new THREE.SpotLight(C3([255, 243, 228]), 150, 0, 0.4, 0.85, 2);
     key.position.set(-2.4, 7.8, 4.6);
@@ -1747,6 +1861,7 @@ void main() {
       scene.add(blob);
     }
 
+    if (!await brk('scene: lights, bench')) return false;
     /* block faces: one shader, per-face canvases, a clearcoat film where the top is wet */
     const ovTex = tex(ovCv, false);
     const wetTex = tex(wetCv, false, { nomip: true });
@@ -1807,6 +1922,7 @@ void main() {
     face(BD, BH, blockMat(A.plain, A.plainHeat, A.plainData, 0, false), -Math.PI / 2, -HX, BH / 2, 0);
     face(BW, BH, blockMat(A.plain, A.plainHeat, A.plainData, 0, false), Math.PI, 0, BH / 2, -HZ);
 
+    if (!await brk('scene: block')) return false;
     /* crack materials (per-crack meshes are made as cracks appear) */
     const fracMap = tex(A.frac, true, { repeat: true }), fracBump = tex(A.frac, false, { repeat: true });
     const wallMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, map: fracMap, bumpMap: fracBump, bumpScale: 2.2, color: C3([176, 170, 162]), roughness: 0.95, side: THREE.DoubleSide }));
@@ -1911,6 +2027,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     ring.rotation.x = -Math.PI / 2; ring.renderOrder = 4;
     scene.add(ring);
 
+    if (!await brk('scene: crack materials, drops')) return false;
     /* electrodes, crocodile clips and PVC leads (heat mode) */
     const elec = new THREE.Group();
     elec.visible = false;
@@ -1979,6 +2096,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     for (const x of [-HX, HX]) for (const y of [0, TOP]) for (const z of [-HZ, HZ]) BOUNDS.push(new THREE.Vector3(x, y, z));
     for (const x of [-XE, XE]) BOUNDS.push(new THREE.Vector3(x, TOP + PL_UP + 0.06, HZ - PL_D * 0.6));
 
+    if (!await brk('scene: electrodes, leads')) return false;
     /* post-processing chain (render targets are sized in resize) */
     let PP = null;
     if (post) {
@@ -2011,8 +2129,8 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
       PP = { rtScene, rtAO, rtA, rtB, fsq, aoMat, compMat, finalMat, smaa, bloom };
     }
 
-    poster.after(canvas);
-    G = {
+    if (!await brk('post-processing objects')) return false;
+    const g = {
       renderer, canvas, scene, camera, key, keyDir, disp, gcl, U, ovTex, wetTex, fieldTex, wallMat, mkWater, waterU, fillMat, sapMat, sapGeo,
       dropMeshes, fleckMesh, dustPos, dustGeo, dustMat, ring, ringMat, elec, leads, leadMats, BOUNDS, PP,
       ray: new THREE.Raycaster(), ndc: new THREE.Vector2(), tmpV: new THREE.Vector3(), tmpM: new THREE.Matrix4(), tmpC: new THREE.Color(),
@@ -2023,7 +2141,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     });
     gon(canvas, 'webglcontextlost', (e) => {
       e.preventDefault();
-      if (!G || G.canvas !== canvas) return;
+      if (!G || G.canvas !== canvas) { ctx.lost = true; return; }   // lost while still being set up
       console.warn(TAG, 'WebGL context lost; rebuilding when near the screen.');
       glFails++;
       setTimeout(() => {
@@ -2033,11 +2151,128 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
         if (near) setTimeout(ensureGL, 400);
       }, 0);
     });
-    for (const c of active) c.gl = null;
-    ovDirty = true; notchDirty = true; shadowDirty = true; fieldDirty = true; wetDirty = true; needsRender = true;
-    updateUI(true);
-    resize();
-    requestAnimationFrame(() => { if (G && G.canvas === canvas) canvas.style.opacity = ''; });
+    note(tb, 'listeners');
+
+    // upload textures one at a time (decoding already happened off the main thread)
+    {
+      let t0 = performance.now();
+      for (const tx of disp) {
+        if (!tx || !tx.isTexture || tx.isRenderTargetTexture || !tx.image) continue;
+        renderer.initTexture(tx);
+        if (performance.now() - t0 > SLICE) { note(t0, 'texture upload'); await yieldToMain(); if (!alive()) return false; t0 = performance.now(); }
+      }
+      note(t0, 'texture upload');
+      await yieldToMain();
+      if (!alive()) return false;
+    }
+    // compile every shader without blocking (KHR_parallel_shader_compile), a few objects at a time;
+    // stand-ins for the crack meshes so the first crack does not stall on its materials either
+    {
+      const dg = keep(new THREE.PlaneGeometry(0.01, 0.01));
+      const stand = new THREE.Group();
+      const dWall = new THREE.Mesh(dg, wallMat); dWall.receiveShadow = true;
+      const dFill = new THREE.Mesh(dg, fillMat); dFill.receiveShadow = true;
+      const dWater = new THREE.Mesh(dg, keep(mkWater()));
+      const dSapGeo = keep(sapGeo.clone());
+      dSapGeo.setAttribute('aSwell', new THREE.InstancedBufferAttribute(new Float32Array(1), 1));
+      const dSap = keep(new THREE.InstancedMesh(dSapGeo, sapMat, 1));
+      dSap.setColorAt(0, new THREE.Color(1, 1, 1));
+      stand.add(dWall, dFill, dWater, dSap);
+      scene.add(stand);
+      renderer.setRenderTarget(PP ? PP.rtScene : null);      // programs depend on the target's colour space
+      for (const obj of scene.children.slice()) {
+        if (!obj.isObject3D || obj.isLight) continue;
+        const t0 = performance.now();
+        const p = renderer.compileAsync(obj, camera, scene);
+        note(t0, 'compile scene');
+        await p;
+        if (!alive()) { scene.remove(stand); return false; }
+      }
+      scene.remove(stand);
+      // shadow-pass programs: the renderer makes its own depth materials, and equal parameters share a program
+      {
+        const dd = new THREE.Group();
+        for (const rs of [true, false]) {
+          const m = new THREE.Mesh(dg, keep(new THREE.MeshDepthMaterial({ side: THREE.BackSide })));
+          m.receiveShadow = rs;
+          dd.add(m);
+        }
+        scene.add(dd);
+        const t0 = performance.now();
+        const p = renderer.compileAsync(dd, camera, scene);
+        note(t0, 'compile shadow pass');
+        await p;
+        scene.remove(dd);
+        if (!alive()) return false;
+      }
+      if (PP) {
+        const pcam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), pg = keep(new THREE.PlaneGeometry(2, 2));
+        const mats = [PP.aoMat, PP.compMat];
+        for (const pass of [PP.smaa, PP.bloom]) {
+          if (!pass) continue;
+          for (const v of Object.values(pass)) {
+            if (v && v.isMaterial && !v.isMeshBasicMaterial) mats.push(v);
+            else if (Array.isArray(v)) v.forEach((m) => { if (m && m.isMaterial) mats.push(m); });
+          }
+        }
+        const one = async (m, target) => {
+          renderer.setRenderTarget(target);
+          const s = new THREE.Scene();
+          s.add(new THREE.Mesh(pg, m));
+          const t0 = performance.now();
+          const p = renderer.compileAsync(s, pcam);
+          note(t0, 'compile post');
+          await p;
+        };
+        for (const m of mats) { await one(m, PP.rtA); if (!alive()) return false; }
+        await one(PP.finalMat, null);
+        if (!alive()) return false;
+      }
+      renderer.setRenderTarget(null);
+    }
+    // warm-up renders on the canvas while it is still off the page: size the targets; shadow map and
+    // scene; each post pass (first use allocates its targets and SMAA's lookup textures); a whole frame
+    const gone = () => { if (G === g) return false; ctx.disp.length = 0; ctx.renderer = null; return true; };   // released meanwhile
+    await step('warm-up: targets', () => {
+      for (const c of active) c.gl = null;
+      // the overlay, wetness and field textures were just uploaded with their current contents
+      notchDirty = true; shadowDirty = true; needsRender = true;
+      G = g;
+      updateUI(true);
+      resize(true);
+    });
+    if (gone()) return false;
+    await step('warm-up: shadows, scene', () => {
+      renderer.shadowMap.needsUpdate = true;
+      renderer.setRenderTarget(PP ? PP.rtScene : null);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+    });
+    if (gone()) return false;
+    if (PP) {
+      await step('warm-up: AO, composite', () => {
+        PP.fsq.material = PP.aoMat; renderer.setRenderTarget(PP.rtAO); PP.fsq.render(renderer);
+        PP.fsq.material = PP.compMat; renderer.setRenderTarget(PP.rtA); PP.fsq.render(renderer);
+        renderer.setRenderTarget(null);
+      });
+      if (PP.smaa) await step('warm-up: SMAA', () => { PP.smaa.render(renderer, PP.rtB, PP.rtA); renderer.setRenderTarget(null); });
+      if (PP.bloom && tier === 'high') await step('warm-up: bloom', () => { PP.bloom.render(renderer, PP.rtA, PP.rtB, 0, false); renderer.setRenderTarget(null); });
+      if (gone()) return false;
+    }
+    await step('warm-up: frame', () => { needsRender = true; shadowDirty = true; renderNow(); });
+    if (gone()) return false;
+    // swap the canvas in over the poster and draw its first on-page frame in the same task
+    await step('first frame', () => {
+      poster.after(canvas);
+      canvas.style.opacity = '';
+      needsRender = true;
+      renderNow();
+    });
+    if (gone()) return false;
+    // hold the scheduler slot until the GPU has finished all of this, so the next figure's setup
+    // does not pile onto it in the shared GPU process
+    await gpuSettled(renderer.getContext());
+    return true;
   }
 
   function makeCrackGL(c) {
@@ -2278,6 +2513,8 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
   }
 
   function destroyGL(capture, lost) {
+    buildId++;                    // cancels a setup that is still under way
+    building = false;
     if (!G) return;
     const g = G;
     if (capture && W) {
@@ -2298,19 +2535,24 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     if (!lost) { try { g.renderer.forceContextLoss(); } catch (e) { /* ignore */ } }
     g.canvas.remove();
   }
-  let waiting = false;
+  // set up when near the screen: wait for the scans (fetched and decoded off the main thread), then
+  // for this figure's turn in the shared scheduler, then build in chunks; the poster stands in meanwhile
+  let buildId = 0, building = false;
   function ensureGL() {
-    if (G || dead) return;
-    if (!M) {
-      // the scans and the HDRI load once per page; the poster stands in meanwhile
-      if (waiting) return;
-      waiting = true;
-      mediaP.then((m) => { M = m; waiting = false; if (near && !dead) ensureGL(); });
-      return;
-    }
-    try { createGL(); }
-    catch (err) { console.warn(TAG, 'WebGL figure failed; showing the 2D figure.', err); fallback(el); return; }
-    kick();
+    if (G || dead || building) return;
+    building = true;
+    const id = ++buildId;
+    const alive = () => !dead && id === buildId;
+    (async () => {
+      if (!M) M = await mediaP;
+      if (!alive()) return;
+      const done = await slot(el);
+      try {
+        if (!alive() || G) return;
+        if (await createGL(alive)) kick();
+      } finally { done(); }
+    })().catch((err) => { console.warn(TAG, 'WebGL figure failed; showing the 2D figure.', err); fallback(el); })
+      .finally(() => { if (id === buildId) building = false; });
   }
 
   /* ── layout, camera ──────────────────────────────── */
@@ -2342,7 +2584,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     cam.updateProjectionMatrix();
     parX = px0; parY = py0;
   }
-  function resize() {
+  function resize(noRender) {
     const w = el.clientWidth, h = el.clientHeight;
     if (!w || !h) return;
     W = w; H = h;
@@ -2388,7 +2630,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
     }
     frameCamera();
     shadowDirty = true; needsRender = true;
-    renderNow();
+    if (noRender !== true) renderNow();
   }
 
   /* ── render ──────────────────────────────────────── */
@@ -2653,8 +2895,8 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uSeam * (0.75 + 0
   if ('ResizeObserver' in window) { const r = new ResizeObserver(() => { resize(); kick(); }); r.observe(el); obs.push(r); }
   else on(window, 'resize', () => { resize(); kick(); });
   if ('IntersectionObserver' in window) {
-    // GPU budget: a renderer only within about one viewport; released beyond about two
-    const ioNear = new IntersectionObserver((es) => { near = es[es.length - 1].isIntersecting; if (near) ensureGL(); }, { rootMargin: '100% 0px 100% 0px' });
+    // GPU budget: set up within about 1.6 viewports (through the scheduler); released beyond about two
+    const ioNear = new IntersectionObserver((es) => { near = es[es.length - 1].isIntersecting; if (near) ensureGL(); }, { rootMargin: '160% 0px 160% 0px' });
     const ioFar = new IntersectionObserver((es) => { if (!es[es.length - 1].isIntersecting) destroyGL(true); }, { rootMargin: '200% 0px 200% 0px' });
     const ioVis = new IntersectionObserver((es) => { onScreen = es[es.length - 1].isIntersecting; kick(); }, { rootMargin: '40px' });
     ioNear.observe(el); ioFar.observe(el); ioVis.observe(el);
